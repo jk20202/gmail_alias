@@ -424,10 +424,17 @@ export async function handleWaffoEvent(env: Env, ev: Record<string, any>): Promi
 function money(n: number): string { return Number(n).toFixed(2); }
 
 async function remoteProducts(env: Env, cfg: WaffoConfig): Promise<Array<{ id: string; name: string; status: string; billingPeriod: string; prices: Array<{ amount: string; currency: string }> }>> {
+  // 真实结构(内省确认): SubscriptionCurrencyPrice { currency, priceInfo { amount taxCategory trialAmount } },没有顶层 amount
   const data = await waffoGraphql(env,
     `query ($id: String!) { store(id: $id) { id name status subscriptionProducts {
-       id name status billingPeriod hasProdVersion prices { amount currency } } } }`, { id: cfg.store_id });
-  return (data?.store?.subscriptionProducts as any[]) || [];
+       id name status billingPeriod hasProdVersion prices { currency priceInfo { amount } } } } }`, { id: cfg.store_id });
+  // 摊平成前端/对比用的 { amount, currency }
+  const list = (data?.store?.subscriptionProducts as any[]) || [];
+  return list.map(p => ({
+    ...p,
+    // 兼容两种形态: 线上 priceInfo.amount / 旧版与测试桩的顶层 amount
+    prices: (p.prices || []).map((x: any) => ({ amount: x?.priceInfo?.amount ?? x?.amount ?? '', currency: x?.currency ?? '' })),
+  }));
 }
 
 async function remoteWebhooks(env: Env, cfg: WaffoConfig): Promise<Array<{ id: string; channel: string; url: string; events: string[]; testMode: boolean }>> {
