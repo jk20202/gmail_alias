@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# ==================================================================
+# mail-alias SaaS —— 服务器端更新(在服务器上执行;GitHub Actions 也是调它)
+#
+# 用法:  bash deploy/update.sh            # 更新到 origin/saas 最新
+#        bash deploy/update.sh <commit>   # 更新到指定提交(CI 用,保证部署的就是这次 push)
+#
+# 策略: 先构建新产物到临时目录 → 健康检查通过才替换 → 失败自动回滚到上一个 dist。
+#       .env / data 目录永不动。
+# ==================================================================
+set -euo pipefail
+
+APP_DIR="${APP_DIR:-/opt/mail-alias}"
+APP_USER="${APP_USER:-mailalias}"
+SERVICE="mail-alias"
+BRANCH="${BRANCH:-saas}"
+TARGET="${1:-}"
+PORT="${PORT:-7777}"
+
+log()  { printf '\033[1;32m==> %s\033[0m\n' "$*"; }
+die()  { printf '\033[1;31m[x] %s\033[0m\n' "$*"; exit 1; }
+as_app() { if [[ $EUID -eq 0 ]]; then sudo -u "$APP_USER" bash -c "$1"; else bash -c "$1"; fi; }
+# 文件归属:只有 root 能 chown;非 root 部署(用户本身=APP_USER)时跳过
+own()  { chown -R "$APP_USER:$APP_USER" "$1" 2>/dev/null || true; }
+
+cd "$APP_DIR"
+[[ -d .git ]] || die "$APP_DIR 不是 git 仓库,请先用 deploy/setup.sh 初始化"
+
+log "拉取代码 origin/$BRANCH"
+git fetch --depth 50 origin "$BRANCH"
+git checkout -f "$BRANCH" >/dev/null 2>&1 || git checkout -f -B "$BRANCH" "origin/$BRANCH"
+git reset --hard "${TARGET:-origin/$BRANCH}"
+NEW_SHA=$(git rev-parse --short HEAD)
+log "目标版本: $NEW_SHA"
+
+log "安装依赖(npm ci,不写 lockfile)+ 构建(输出到 dist.new)"
+# npm ci 严格按 package-lock 装、不改 lockfile,适合非 root 运行;失败(如 lockfile 不同步)再退回 npm install
+as_app "cd '$APP_DIR' && (npm ci --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund)"
+rm -rf dist.new
+as_app "cd '$APP_DIR' && node -e \"require('esbuild').build({absWorkingDir:'$APP_DIR',entryPoints:['server/index.ts'],bundle:true,platform:'node',target:'node22',format:'esm',outfile:'dist.new/server.mjs',external:['node:sqlite'],loader:{'.sql':'text'},logLevel:'warning'})\""
+[[ -f dist.new/server.mjs ]] || die "构建失败: dist.new/server.mjs 不存在"
+
+# 备份当前产物用于回滚
+rm -rf dist.prev
+[[ -d dist ]] && cp -r dist dist.prev
+rm -rf dist && mv dist.new dist
+own dist
+
+log "重启服务"
+restart_svc() { systemctl restart "$SERVICE" 2>/dev/null || sudo systemctl restart "$SERVICE"; }
+restart_svc || die "无法重启 $SERVICE(需要 root 或 sudo 权限)"
+
+# 健康检查: 最多等 20s
+ok=0
+for i in $(seq 1 20); do
+  if curl -fsS "http://127.0.0.1:$PORT/health" >/tmp/mail-alias-health.json 2>/dev/null; then ok=1; break; fi
+  sleep 1
+done
+if [[ $ok -ne 1 ]]; then
+  echo "!! 新版本健康检查失败,回滚到上一个版本"
+  journalctl -u "$SERVICE" -n 40 --no-pager || true
+  if [[ -d dist.prev ]]; then
+    rm -rf dist && mv dist.prev dist
+    own dist
+    restart_svc || true
+    echo "!! 已回滚,服务恢复旧版本。请查看上方日志修复后重试。"
+  fi
+  exit 1
+fi
+rm -rf dist.prev
+log "部署成功 $NEW_SHA → $(cat /tmp/mail-alias-health.json 2>/dev/null | head -c 200)"

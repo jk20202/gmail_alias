@@ -1,0 +1,92 @@
+name: Deploy SaaS (VPS)
+
+# v3 SaaS 版本跑在云服务器(Node),不再部署到 Cloudflare。
+# saas 分支 push → 类型检查 → 构建 → SSH 到服务器执行 deploy/update.sh(带回滚)。
+#
+# 需要在仓库 Settings → Secrets 配置(缺任一项则自动跳过部署,只做构建校验):
+#   DEPLOY_HOST       服务器 IP,如 43.133.26.171
+#   DEPLOY_USER       SSH 用户(建议 root,update.sh 需要重启 systemd 服务)
+#   DEPLOY_SSH_KEY    私钥(PEM 全文;公钥放到服务器 ~/.ssh/authorized_keys)
+#   DEPLOY_PORT       SSH 端口,默认 22
+#   DEPLOY_PATH       服务器目录,默认 /opt/mail-alias
+#
+# 服务器首次初始化请手动跑一次: bash deploy/setup.sh <域名>
+
+on:
+  push:
+    branches: [saas]
+    paths:
+      - 'src/**'
+      - 'server/**'
+      - 'static/**'
+      - 'schema.sql'
+      - 'scripts/**'
+      - 'deploy/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.npmrc'
+      - '.github/workflows/deploy-saas.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-saas
+  cancel-in-progress: false   # 部署不并发,排队执行
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    name: Typecheck & Build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install
+        run: npm install --legacy-peer-deps
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Build
+        run: node scripts/build.mjs
+      - name: Smoke (启动 → /health → 关闭)
+        run: |
+          set -e
+          node scripts/init-env >/dev/null
+          sed -i 's#^BASE_URL=.*#BASE_URL=http://127.0.0.1:7799#' .env
+          PORT=7799 node dist/server.mjs > /tmp/saas.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:7799/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:7799/health | grep -q '"status":"ok"'
+          kill %1 || true
+
+  deploy:
+    runs-on: ubuntu-latest
+    name: Deploy to VPS
+    needs: build
+    if: ${{ github.ref == 'refs/heads/saas' }}
+    environment: production
+    steps:
+      - name: Check secrets present
+        id: chk
+        run: |
+          if [[ -n "${{ secrets.DEPLOY_HOST }}" && -n "${{ secrets.DEPLOY_USER }}" && -n "${{ secrets.DEPLOY_SSH_KEY }}" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY,跳过服务器部署(仅完成构建校验)。"
+          fi
+      - name: Deploy over SSH
+        if: steps.chk.outputs.ready == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+          APP_PATH: ${{ secrets.DEPLOY_PATH || '/opt/mail-alias' }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -e
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          ssh-keygen -y -f ~/.ssh/deploy_key >/dev/null 2>&1 || { echo "::error::DEPLOY_SSH_KEY 不是有效私钥"; exit 1; }
+          ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -p "$PORT" -i ~/.ssh/deploy_key "$USER@$HOST" \
+            "APP_DIR='$APP_PATH' bash '$APP_PATH/deploy/update.sh' '$SHA'"
+          echo "部署完成: $SHA"

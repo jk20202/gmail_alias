@@ -1,0 +1,14 @@
+# relay-worker —— 收信中继(留在 Cloudflare)
+# 用法:
+#   1) npx wrangler secret put INGEST_SECRET      # 与服务器 .env 的 INGEST_SECRET 一致
+#   2) 把下面 INGEST_URL 改成你的 SaaS 域名
+#   3) npx wrangler deploy
+#   4) CF 后台 → Email → Email Routing → Routing rules → 目标选 Worker "mail-relay"
+name = "mail-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+# 邮件 Worker 不需要太多 CPU,免费套餐足够;它只做一次 HMAC + 一次 fetch
+
+[vars]
+INGEST_URL = "https://REPLACE_WITH_YOUR_SAAS_DOMAIN/api/ingest/email"
+# INGEST_SECRET 用 wrangler secret put 设置,不要写在这里

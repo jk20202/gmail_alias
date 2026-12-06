@@ -1,0 +1,42 @@
+[Unit]
+Description=mail-alias SaaS (Node)
+Documentation=https://github.com/jk20202/gmail_alias/tree/saas
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 目录与用户按 deploy/setup.sh 里的约定;改了脚本记得同步这里
+User=mailalias
+Group=mailalias
+WorkingDirectory=/opt/mail-alias
+Environment=NODE_ENV=production
+# 以子进程用户的权限监听 7777(>1024,不需要 CAP_NET_BIND_SERVICE)
+ExecStart=/usr/bin/node dist/server.mjs
+Restart=always
+RestartSec=3
+# 给 .env / data 目录的权限由 setup.sh 保证,这里不再切 root
+
+# ---- 资源与安全加固 ----
+LimitNOFILE=65536
+MemoryMax=1G
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/mail-alias/data
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+
+# ---- 日志走 journald: journalctl -u mail-alias -f ----
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mail-alias
+
+[Install]
+WantedBy=multi-user.target
