@@ -51,7 +51,8 @@ else
   fi
 fi
 node -v | grep -qE '^v2[2-9]|^v[3-9][0-9]' || die "需要 Node >= 22(node:sqlite),当前 $(node -v)"
-log "node $(node -v) / npm $(npm -v)"
+NPMBIN="$(dirname "$(command -v node)")/npm"
+log "node $(node -v) / npm $("$NPMBIN" -v)"
 
 # ---------- 2. 用户与目录 ----------
 if ! id -u "$APP_USER" >/dev/null 2>&1; then
@@ -74,14 +75,14 @@ fi
 chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
 log "安装依赖并构建(esbuild 打包成单文件 dist/server.mjs)"
-sudo -u "$APP_USER" bash -c "cd '$APP_DIR' && npm install --legacy-peer-deps --no-audit --no-fund && npm run build"
+sudo -u "$APP_USER" env PATH="$(dirname "$(command -v node)"):$PATH" bash -c "cd '$APP_DIR' && '$NPMBIN' install --legacy-peer-deps --no-audit --no-fund && '$NPMBIN' run build"
 
 # ---------- 4. .env ----------
 if [[ -f "$APP_DIR/.env" ]]; then
   log ".env 已存在,保留(不覆盖)"
 else
   log "生成 .env(随机密钥)"
-  sudo -u "$APP_USER" bash -c "cd '$APP_DIR' && npm run init" | tee /tmp/mail-alias-init.log
+  sudo -u "$APP_USER" bash -c "cd '$APP_DIR' && '$NPMBIN' run init" | tee /tmp/mail-alias-init.log
   ADMIN_PW=$(grep -oE '密码: +\S+' /tmp/mail-alias-init.log | awk '{print $2}' || true)
   rm -f /tmp/mail-alias-init.log
   if [[ -n "$DOMAIN" ]]; then

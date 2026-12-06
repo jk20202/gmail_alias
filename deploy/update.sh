@@ -26,6 +26,16 @@ own()  { chown -R "$APP_USER:$APP_USER" "$1" 2>/dev/null || true; }
 cd "$APP_DIR"
 [[ -d .git ]] || die "$APP_DIR 不是 git 仓库,请先用 deploy/setup.sh 初始化"
 
+# data/ 不入库;首次用 update.sh 部署(或手工 checkout)时可能不存在,systemd 的 ReadWritePaths 要求它先存在
+mkdir -p "$APP_DIR/data"
+if [[ $EUID -eq 0 ]]; then chown -R "$APP_USER:$APP_USER" "$APP_DIR/data" 2>/dev/null || true; chmod 750 "$APP_DIR/data" || true; fi
+
+# sudo -u 会重置 PATH,统一解析出绝对路径
+NODE_BIN="$(command -v node || true)"
+[[ -n "$NODE_BIN" ]] || die "找不到 node,请确认 Node >= 22 已安装"
+NPM_BIN="$(dirname "$NODE_BIN")/npm"
+[[ -x "$NPM_BIN" ]] || NPM_BIN="$(command -v npm)"
+
 log "拉取代码 origin/$BRANCH"
 git fetch --depth 50 origin "$BRANCH"
 git checkout -f "$BRANCH" >/dev/null 2>&1 || git checkout -f -B "$BRANCH" "origin/$BRANCH"
@@ -35,9 +45,9 @@ log "目标版本: $NEW_SHA"
 
 log "安装依赖(npm ci,不写 lockfile)+ 构建(输出到 dist.new)"
 # npm ci 严格按 package-lock 装、不改 lockfile,适合非 root 运行;失败(如 lockfile 不同步)再退回 npm install
-as_app "cd '$APP_DIR' && (npm ci --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund)"
+as_app "cd '$APP_DIR' && ('$NPM_BIN' ci --legacy-peer-deps --no-audit --no-fund || '$NPM_BIN' install --legacy-peer-deps --no-audit --no-fund)"
 rm -rf dist.new
-as_app "cd '$APP_DIR' && node -e \"require('esbuild').build({absWorkingDir:'$APP_DIR',entryPoints:['server/index.ts'],bundle:true,platform:'node',target:'node22',format:'esm',outfile:'dist.new/server.mjs',external:['node:sqlite'],loader:{'.sql':'text'},logLevel:'warning'})\""
+as_app "cd '$APP_DIR' && '$NODE_BIN' -e \"require('$APP_DIR/node_modules/esbuild').build({absWorkingDir:'$APP_DIR',entryPoints:['server/index.ts'],bundle:true,platform:'node',target:'node22',format:'esm',outfile:'dist.new/server.mjs',external:['node:sqlite'],loader:{'.sql':'text'},logLevel:'warning'})\""
 [[ -f dist.new/server.mjs ]] || die "构建失败: dist.new/server.mjs 不存在"
 
 # 备份当前产物用于回滚
