@@ -22,6 +22,8 @@ const CREATE_PRODUCT_PATH = '/v1/actions/subscription-product/create-product';
 const UPDATE_PRODUCT_PATH = '/v1/actions/subscription-product/update-product';
 const PUBLISH_PRODUCT_PATH = '/v1/actions/subscription-product/publish-product';
 const ADD_WEBHOOK_PATH = '/v1/actions/store/add-webhook';
+const CREATE_COUPON_PATH = '/v1/actions/coupon/create-coupon';
+const DEACTIVATE_COUPON_PATH = '/v1/actions/coupon/deactivate-coupon';
 const GRAPHQL_PATH = '/v1/graphql';
 
 // 平台 Webhook 验签公钥(每个环境一把,所有商店共用)
@@ -580,7 +582,7 @@ export async function waffoRemoteStatus(env: Env): Promise<Record<string, unknow
 
 // ============ 下单 ============
 // 创建托管结账会话,返回结账页 URL;本地落一条 created 订单,回调按 metadata.user_id / 订单号找回用户
-export async function createCheckout(env: Env, userId: string, period: db.BillingPeriod, buyerEmail?: string | null): Promise<{ url: string; orderId: string }> {
+export async function createCheckout(env: Env, userId: string, period: db.BillingPeriod, buyerEmail?: string | null, promotionCode?: string | null): Promise<{ url: string; orderId: string }> {
   const cfg = await getWaffoConfig(env);
   if (!waffoReady(cfg)) throw new Error('站长尚未开通在线支付');
   const pricing = peekAppConfig(env).pricing;
@@ -595,6 +597,11 @@ export async function createCheckout(env: Env, userId: string, period: db.Billin
     orderMerchantExternalId: (USER_EXT_PREFIX + userId).slice(0, 128),
   };
   if (buyerEmail && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(buyerEmail)) payload.buyerEmail = buyerEmail;
+  // 优惠券:用户填了码就锁定它(不允许在 Waffo 结账页更换);没填则打开结账页的码输入框。
+  // promotionCode 与 couponId / allowPromotionCodes 互斥,不能同时传。
+  const code = (promotionCode || '').trim();
+  if (code) payload.promotionCode = code.toUpperCase();
+  else payload.allowPromotionCodes = true;
   const r = await waffoRequest(env, 'POST', CREATE_SESSION_PATH, payload);
   const data = r?.data && typeof r.data === 'object' ? r.data : r;
   const url = data?.checkoutUrl || data?.checkout_url;
@@ -604,4 +611,73 @@ export async function createCheckout(env: Env, userId: string, period: db.Billin
     money(period === 'year' ? pricing.yearly_price : pricing.monthly_price), pricing.currency,
   );
   return { url: String(url), orderId: order.id };
+}
+
+// ============ 优惠券 / 促销码 ============
+// 平台语义:优惠券只有 redeemBy + maxRedemptions 两个总量限制;金额/次数/过期由商家后台创建时设定。
+// 用户结账时输入的是券码(coupon.code 或 promotion code),createCheckout 会作为 promotionCode 锁定。
+export interface CouponInput {
+  name: string;
+  code?: string;
+  kind: 'fixed' | 'percent';
+  amount?: number;
+  percent?: number;
+  maxRedemptions?: number | null;
+  expiresAt?: string | null;
+  duration?: 'once' | 'repeating' | 'forever';
+  durationInPeriods?: number | null;
+}
+
+const COUPON_FIELDS = `id name code status redeemable notRedeemableReason discountType percentOff
+  amountOff { amount currency } duration durationInPeriods productIds
+  maxRedemptions timesRedeemed redeemBy createdAt`;
+
+function normalizeCoupon(c: any): any {
+  const list = c?.amountOff;
+  const amountOff: Record<string, string> = {};
+  if (Array.isArray(list)) for (const m of list) if (m?.currency) amountOff[m.currency] = String(m.amount);
+  else if (list && typeof list === 'object') Object.assign(amountOff, list);
+  return { ...c, amountOff };
+}
+
+export async function listCoupons(env: Env): Promise<any[]> {
+  const cfg = await getWaffoConfig(env);
+  if (!waffoReady(cfg)) throw new Error('尚未配置支付凭据');
+  const r = await waffoGraphql(
+    env,
+    `query ($id: String!) { coupons(storeId: $id, limit: 100, offset: 0) { ${COUPON_FIELDS} } }`,
+    { id: cfg.store_id },
+  );
+  return (r?.coupons || []).map(normalizeCoupon);
+}
+
+export async function createCoupon(env: Env, input: CouponInput): Promise<any> {
+  const cfg = await getWaffoConfig(env);
+  if (!waffoReady(cfg)) throw new Error('尚未配置支付凭据');
+  const pricing = peekAppConfig(env).pricing;
+  const discount = input.kind === 'fixed'
+    ? { type: 'fixed_amount', amountOff: { [pricing.currency]: money(Number(input.amount)) } }
+    : { type: 'percentage', percentOff: Number(input.percent) };
+  const ids = await productIds(env, cfg);
+  const payload: Record<string, unknown> = {
+    storeId: cfg.store_id,
+    name: input.name,
+    discount,
+    duration: input.duration || 'once',
+    productIds: Object.values(ids).filter(Boolean),
+    maxRedemptions: input.maxRedemptions ?? null,
+    redeemBy: input.expiresAt || null,
+  };
+  if (input.code) payload.code = input.code.trim().toUpperCase();
+  if (input.duration === 'repeating') payload.durationInPeriods = input.durationInPeriods || 1;
+  const r = await waffoRequest(env, 'POST', CREATE_COUPON_PATH, payload);
+  const coupon = r?.data?.coupon || r?.coupon;
+  if (!coupon?.id) throw new Error('创建优惠券失败: ' + JSON.stringify(r).slice(0, 300));
+  return normalizeCoupon(coupon);
+}
+
+export async function deactivateCoupon(env: Env, id: string): Promise<any> {
+  const r = await waffoRequest(env, 'POST', DEACTIVATE_COUPON_PATH, { id });
+  const coupon = r?.data?.coupon || r?.coupon;
+  return normalizeCoupon(coupon || { id });
 }

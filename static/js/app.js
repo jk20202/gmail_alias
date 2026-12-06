@@ -67,6 +67,7 @@ const NAV_ICONS = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   mailbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   pricing: '<rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/>',
+  coupons: '<path d="M20 12 12 20 4 12V4h8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
 };
 
 function svgIcon(name, size) {
@@ -78,7 +79,7 @@ function svgIcon(name, size) {
 // 每个功能页拥有独立、可分享、可书签、刷新不 404 的路径
 const TAB_PATHS = {
   mail: '/mail', account: '/account', mailbox: '/mailbox', webhook: '/webhook',
-  docs: '/docs', users: '/users', settings: '/settings', pricing: '/pricing',
+  docs: '/docs', users: '/users', settings: '/settings', pricing: '/pricing', coupons: '/coupons',
 };
 const PATH_TABS = Object.fromEntries(Object.entries(TAB_PATHS).map(([k, v]) => [v, k]));
 function pathToTab(pathname) {
@@ -332,6 +333,7 @@ const PAGE_INIT = {
   users: () => initUsersPage(),
   settings: () => initSettingsPage(),
   pricing: () => initPricingPage(),
+  coupons: () => initCouponsPage(),
 };
 
 // 页面 HTML 本地缓存:首次加载后缓存,后续切换直接渲染,不再有转圈等待
@@ -346,6 +348,7 @@ const PAGE_META = {
   users: { title: '用户管理', desc: '管理系统用户、别名与绑定的邮箱' },
   settings: { title: '系统设置', desc: '运营配置、支付设置、托管域名、运行统计与调用日志' },
   pricing: { title: '订阅与账单', desc: '当前套餐、升级订阅与历史订单' },
+  coupons: { title: '优惠券管理', desc: '创建优惠券、设置金额/数量/有效期并查看使用情况' },
 };
 
 function toggleSidebar(open) {
@@ -394,6 +397,7 @@ function renderApp() {
       items: [
         { key: 'users', label: '用户管理', icon: 'users' },
         { key: 'settings', label: '系统设置', icon: 'settings' },
+        { key: 'coupons', label: '优惠券管理', icon: 'coupons' },
       ],
     });
   }

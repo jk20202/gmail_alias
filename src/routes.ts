@@ -108,7 +108,7 @@ async function parseBody(req: Request): Promise<any> {
 }
 
 // ============ 页面 ============
-const SPA_PAGES = ['/mail', '/account', '/mailbox', '/webhook', '/docs', '/users', '/settings', '/pricing', '/login'];
+const SPA_PAGES = ['/mail', '/account', '/mailbox', '/webhook', '/docs', '/users', '/settings', '/pricing', '/coupons', '/login'];
 
 // HTML 统一禁用缓存: 防止 CDN 边缘缓存旧版前端导致登录等功能失效;读完整 body 避免流式截断
 async function htmlNoCache(resp: Response): Promise<Response> {
@@ -1524,11 +1524,14 @@ export async function billingCheckout(ctx: Ctx): Promise<Response> {
   if (!db.validBillingPeriod(period)) return fail('请选择月付或年付');
   if (user.is_admin) return fail('管理员账号恒为订阅版,无需购买');
   try {
-    const r = await waffo.createCheckout(ctx.env, user.id, period);
-    await db.addLog(ctx.env, user.id, user.username, '', 'billing_checkout', `发起${period === 'year' ? '年付' : '月付'}订阅,本地订单 ${r.orderId}`);
+    const r = await waffo.createCheckout(ctx.env, user.id, period, undefined, ctx.body?.promotion_code);
+    await db.addLog(ctx.env, user.id, user.username, '', 'billing_checkout', `发起${period === 'year' ? '年付' : '月付'}订阅${ctx.body?.promotion_code ? '(使用优惠券)' : ''},本地订单 ${r.orderId}`);
     return ok(r);
   } catch (e) {
-    return fail((e as Error).message || '创建支付订单失败');
+    const msg = (e as Error).message || '';
+    // 优惠券被平台拒绝(过期/次数用完/不适用/码不存在)时给可操作的中文提示
+    if (/409|not usable|coupon|promotion/i.test(msg)) return fail('优惠券不可用：请检查券码是否正确、是否过期/用完，或是否适用于当前套餐');
+    return fail(msg || '创建支付订单失败');
   }
 }
 
@@ -1620,6 +1623,70 @@ export async function adminWaffoSync(ctx: Ctx): Promise<Response> {
     console.error('[waffo] sync failed:', e);
     return fail((e as Error).message || '同步失败');
   }
+}
+
+// ============ v3 SaaS: 优惠券管理 ============
+function couponError(e: unknown): string {
+  const msg = (e as Error).message || '优惠券操作失败';
+  if (/409|code.*taken|duplicate/i.test(msg)) return '券码已被占用，请换一个';
+  return msg;
+}
+
+export async function adminListCoupons(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  try { return ok({ list: await waffo.listCoupons(ctx.env) }); }
+  catch (e) { return fail(couponError(e)); }
+}
+
+export async function adminCreateCoupon(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const b = ctx.body || {};
+  const name = String(b.name || '').trim();
+  if (!name || name.length > 64) return fail('券名称必填且不超过 64 字');
+  const code = String(b.code || '').trim().toUpperCase();
+  if (code && !/^[A-Z0-9-]{3,32}$/.test(code)) return fail('券码只能是 3–32 位字母、数字或连字符');
+  const kind = b.kind === 'percent' ? 'percent' : b.kind === 'fixed' ? 'fixed' : '';
+  if (!kind) return fail('优惠类型只能是 fixed 或 percent');
+  let amount = 0, percent = 0;
+  if (kind === 'fixed') {
+    amount = Number(b.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) return fail('优惠金额必须是大于 0 的数字');
+  } else {
+    percent = Number(b.percent);
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) return fail('折扣百分比必须在 1–100 之间');
+  }
+  let maxRedemptions: number | null = null;
+  if (b.max_redemptions !== undefined && b.max_redemptions !== null && b.max_redemptions !== '') {
+    maxRedemptions = Number(b.max_redemptions);
+    if (!Number.isInteger(maxRedemptions) || maxRedemptions < 1) return fail('发放数量必须是正整数');
+  }
+  let expiresAt: string | null = null;
+  if (b.expires_at) {
+    const t = Date.parse(String(b.expires_at));
+    if (!Number.isFinite(t)) return fail('过期时间格式无效');
+    if (t <= Date.now()) return fail('过期时间必须晚于当前时间');
+    expiresAt = new Date(t).toISOString();
+  }
+  const duration = b.duration === 'repeating' || b.duration === 'forever' ? b.duration : 'once';
+  const durationInPeriods = duration === 'repeating' ? Math.max(1, Number(b.duration_in_periods) || 1) : null;
+  try {
+    const coupon = await waffo.createCoupon(ctx.env, {
+      name, code, kind, amount, percent, maxRedemptions, expiresAt, duration, durationInPeriods,
+    });
+    await db.addLog(ctx.env, admin.id, admin.username, '', 'coupon_create', `创建优惠券 ${name} (${coupon.code || code || '随机码'})`);
+    return ok({ coupon });
+  } catch (e) { return fail(couponError(e)); }
+}
+
+export async function adminDeactivateCoupon(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const id = ctx.url.pathname.split('/').slice(-2, -1)[0] || '';
+  if (!id || !/^CPN_/.test(id)) return fail('优惠券 ID 无效');
+  try {
+    const coupon = await waffo.deactivateCoupon(ctx.env, id);
+    await db.addLog(ctx.env, admin.id, admin.username, '', 'coupon_deactivate', `停用优惠券 ${id}`);
+    return ok({ coupon });
+  } catch (e) { return fail(couponError(e)); }
 }
 
 export async function adminListAllOrders(ctx: Ctx): Promise<Response> {

@@ -104,6 +104,7 @@ function renderPlanCards(data, pub) {
   if (!box) return;
   const pricing = data.pricing || {};
   const pubPricing = (pub && pub.pricing) || pricing;
+  window.__pubPricing = pubPricing;
   const symbol = pubPricing.symbol || '$';
   const plans = (pub && pub.plans) || {};
   const ids = Object.keys(plans);
@@ -164,7 +165,10 @@ async function startCheckout(period) {
   const btns = document.querySelectorAll('#pricingPlans button[onclick^="startCheckout"]');
   btns.forEach(b => { b.disabled = true; });
   try {
-    const r = await api('/api/billing/checkout', { method: 'POST', body: { period } });
+    const codeEl = document.getElementById('couponCode');
+    const body = { period };
+    if (codeEl && codeEl.value.trim()) body.promotion_code = codeEl.value.trim();
+    const r = await api('/api/billing/checkout', { method: 'POST', body });
     if (!r || !r.url) throw new Error('支付接口未返回结账地址');
     toast('正在跳转到支付页面…', 'info');
     location.href = r.url;

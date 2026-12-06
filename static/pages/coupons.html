@@ -1,0 +1,15 @@
+<div class="page-title">优惠券管理</div>
+<div class="page-desc">创建优惠券并在结账时使用；金额、数量、有效期均由管理员控制，实时同步到支付平台</div>
+
+<div class="card-stack">
+  <div class="card">
+    <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <h3>优惠券列表</h3>
+      <button class="btn btn-primary" onclick="openCouponModal()">+ 新建优惠券</button>
+    </div>
+    <div class="card-body">
+      <p class="form-hint" style="margin-bottom:12px">券码在「订阅与账单」页输入即可抵扣；停用后不可恢复，请谨慎操作。</p>
+      <div id="couponList"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+</div>

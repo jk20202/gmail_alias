@@ -82,6 +82,9 @@ const ROUTE_TABLE: RouteEntry[] = [
   buildRoute('GET',  '/api/admin/waffo',           routes.adminWaffoGet),
   buildRoute('PUT',  '/api/admin/waffo',           routes.adminWaffoSave),
   buildRoute('POST', '/api/admin/waffo/sync',      routes.adminWaffoSync),
+  buildRoute('GET',  '/api/admin/coupons',         routes.adminListCoupons),
+  buildRoute('POST', '/api/admin/coupons',         routes.adminCreateCoupon),
+  buildRoute('POST', '/api/admin/coupons/:id/deactivate', routes.adminDeactivateCoupon),
   buildRoute('GET',  '/api/admin/orders',          routes.adminListAllOrders),
   // v3 SaaS: 托管域名
   buildRoute('GET',  '/api/account/domains',       routes.accountListDomains),
