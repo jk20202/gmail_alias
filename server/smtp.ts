@@ -275,9 +275,13 @@ export function startSmtp(env: Env, opts: SmtpOptions): { close: () => Promise<v
         const buf = Buffer.concat(s.pending);
         s.pending = [];
         let pos = 0;
+        let consumed = false; // 本轮是否消费了至少一条完整命令行
         while (pos < buf.length && !s.closed && !s.upgraded) {
           const nl = buf.indexOf(0x0a, pos);
+          // 半行(没有 CRLF)必须留到下一次 data 事件再处理。绝不能让外层 for(;;) 立刻重试:
+          // 否则同一段半行被反复 concat/push,形成同步死循环,占满事件循环 → 全站 HTTP 504。
           if (nl < 0) { s.pending.push(buf.subarray(pos)); break; }
+          consumed = true;
           let line = buf.subarray(pos, nl);
           pos = nl + 1;
           if (line.length && line[line.length - 1] === 0x0d) line = line.subarray(0, line.length - 1);
@@ -297,6 +301,8 @@ export function startSmtp(env: Env, opts: SmtpOptions): { close: () => Promise<v
             await handleCommand(s, line.toString('utf8'));
           }
         }
+        // 本轮没有完整行可处理:等待后续字节,而不是空转重试。
+        if (!consumed) return;
       }
     } catch (e) {
       console.error('[smtp] session error:', (e as Error).message);
