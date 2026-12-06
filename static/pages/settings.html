@@ -23,6 +23,25 @@
 
 <div class="section">
   <div class="card">
+    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
+      <div>
+        <h3>运营配置</h3>
+        <p class="form-hint" style="margin:4px 0 0">定价、套餐权益、资源策略、收信、Webhook、别名规则 —— 保存后立即生效,无需改代码或重新部署。数量类填 <b>0 = 不限制</b>。</p>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center">
+        <span class="form-hint" id="appConfigMeta"></span>
+        <button class="btn btn-secondary btn-sm" id="btnAppConfigReset" onclick="loadAppConfig(true)">放弃修改</button>
+        <button class="btn btn-sm" id="btnAppConfigSave" onclick="saveAppConfigForm()">保存配置</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div id="appConfigBox"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <div class="card">
     <div class="card-header"><h3>调用日志</h3></div>
     <div class="card-body">
       <div id="logsBox" class="table-wrap"><div class="loading"><span class="spinner"></span> 加载中...</div></div>

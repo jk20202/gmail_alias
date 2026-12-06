@@ -14,11 +14,12 @@ async function loadUsers() {
     const list = await api('/api/admin/users');
     State.adminUsers = list || [];
     box.innerHTML = `<table class="table">
-      <thead><tr><th>用户名</th><th>角色</th><th>状态（开关）</th><th>API Key</th><th>邮箱数</th><th>创建时间</th><th>操作</th></tr></thead>
+      <thead><tr><th>用户名</th><th>角色</th><th>套餐</th><th>状态（开关）</th><th>API Key</th><th>邮箱数</th><th>创建时间</th><th>操作</th></tr></thead>
       <tbody>${list.map(u => `
         <tr>
           <td><strong class="cell-ellipsis" title="${esc(u.username)}">${esc(u.username)}</strong></td>
           <td>${u.is_admin ? '<span class="badge badge-primary">管理员</span>' : '<span class="badge badge-gray">用户</span>'}</td>
+          <td>${planBadgeHTML(u)}</td>
           <td>
             <label class="switch" title="${u.disabled ? '已禁用，点击启用' : '正常，点击禁用'}">
               <input type="checkbox" ${u.disabled ? '' : 'checked'} onchange="toggleDisableUser('${esc(u.id)}', !this.checked)">
@@ -32,6 +33,7 @@ async function loadUsers() {
           <td>
             <div class="actions">
               <button class="btn btn-sm" onclick="showEditUserModal('${esc(u.id)}')">编辑</button>
+              <button class="btn btn-secondary btn-sm" onclick="showPlanModal('${esc(u.id)}')">套餐</button>
               ${u.is_admin ? '' : `<button class="btn btn-danger btn-sm" onclick="deleteUser('${esc(u.id)}','${esc(u.username)}')">删除</button>`}
             </div>
           </td>
@@ -52,34 +54,114 @@ async function loadAllAccounts() {
       return;
     }
     box.innerHTML = `<table class="table">
-      <thead><tr><th>邮箱</th><th>类型</th><th>归属用户</th><th>是否公开</th><th>创建时间</th><th>操作</th></tr></thead>
-      <tbody>${list.map(a => `
+      <thead><tr><th>邮箱</th><th>类型</th><th>归属用户</th><th>访问策略</th><th>创建时间</th><th>操作</th></tr></thead>
+      <tbody>${list.map(a => {
+        const access = a.access || (a.is_public ? 'public' : 'private');
+        return `
         <tr>
           <td><span class="mono">${esc(a.email)}</span></td>
           <td><span class="badge ${a.provider === 'gmail' ? 'badge-primary' : 'badge-warning'}">${esc(a.provider)}</span></td>
           <td>${esc(a.owner_username || '-')}</td>
           <td>
-            <label class="switch" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer">
-              <input type="checkbox" ${a.is_public ? 'checked' : ''} onchange="adminTogglePublic('${esc(a.id)}', this.checked)">
-              <span class="track"></span>
-              <span>${a.is_public ? '公开' : '私有'}</span>
-            </label>
+            <select class="form-control" style="width:auto; min-width:132px; padding:4px 8px" onchange="adminSetAccess('${esc(a.id)}', this.value)" title="管理员可设任意策略;三态说明见「我的账户」页">
+              ${[['private','仅自己'],['public','公开免费'],['subscriber','仅订阅用户']].map(([v, l]) => `<option value="${v}" ${v === access ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
           </td>
           <td>${fmtTime(a.created_at)}</td>
           <td><button class="btn btn-danger btn-sm" onclick="adminDeleteAccount('${esc(a.id)}','${esc(a.email)}')">删除</button></td>
-        </tr>`).join('')}</tbody>
+        </tr>`; }).join('')}</tbody>
     </table>`;
   } catch (err) {
     box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`;
   }
 }
 
-async function adminTogglePublic(id, isPublic) {
+async function adminSetAccess(id, access) {
   try {
-    await api('/api/admin/mail_accounts/' + id, { method: 'PUT', body: { is_public: isPublic } });
-    toast(isPublic ? '已设为公开' : '已设为私有', 'success');
-    loadAllAccounts();
-  } catch (err) { toast(err.message, 'error'); loadAllAccounts(); }
+    await api('/api/admin/mail_accounts/' + id, { method: 'PUT', body: { access } });
+    toast('访问策略已改为「' + ({ private: '仅自己', public: '公开免费', subscriber: '仅订阅用户' }[access] || access) + '」', 'success');
+  } catch (err) { toast(err.message, 'error'); }
+  loadAllAccounts();
+}
+
+// 兼容旧调用:布尔 → 三态
+async function adminTogglePublic(id, isPublic) { adminSetAccess(id, isPublic ? 'public' : 'private'); }
+
+/* ============ 套餐管理 ============ */
+function planBadgeHTML(u) {
+  if (u.is_admin) return '<span class="badge badge-primary" title="管理员始终享有订阅版权益">管理员</span>';
+  if (u.plan === 'pro' && u.plan_active) {
+    return `<span class="badge badge-primary" title="${u.plan_expires_at ? '到期 ' + fmtTime(u.plan_expires_at) : '长期有效'}">订阅版${u.plan_expires_at ? ' · ' + esc(fmtDate(u.plan_expires_at)) : ''}</span>`;
+  }
+  if (u.plan === 'pro' && !u.plan_active) {
+    return '<span class="badge badge-danger" title="订阅已到期,当前按免费版权益">已过期</span>';
+  }
+  return '<span class="badge badge-gray">免费版</span>';
+}
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function showPlanModal(id) {
+  const u = (State.adminUsers || []).find(x => x.id === id);
+  if (!u) return;
+  if (u.is_admin) { toast('管理员始终享有订阅版权益,无需设置', 'info'); return; }
+  const isPro = u.plan === 'pro';
+  const exp = u.plan_expires_at ? fmtDate(u.plan_expires_at) : '';
+  showModal('设置套餐 - ' + u.username, `
+    <div class="form-group">
+      <label class="form-label">套餐</label>
+      <select id="planSel" class="form-control">
+        <option value="free" ${!isPro ? 'selected' : ''}>免费版</option>
+        <option value="pro" ${isPro ? 'selected' : ''}>订阅版(Pro)</option>
+      </select>
+    </div>
+    <div class="form-group" id="planExpGroup">
+      <label class="form-label">到期时间 <span class="form-hint" style="font-weight:normal">(留空 = 不过期)</span></label>
+      <input type="datetime-local" id="planExpInput" class="form-control" value="${esc(exp ? toLocalDT(u.plan_expires_at) : '')}">
+      <p class="form-hint" id="planExpHint"></p>
+    </div>
+    <p class="form-hint">到期后自动回落为免费版权益,数据保留;续费只需再改到期时间。</p>`,
+    `<button class="btn btn-secondary" onclick="closeModal()">取消</button><button class="btn" onclick="saveUserPlan('${esc(id)}')">保存</button>`);
+  const sel = document.getElementById('planSel');
+  const sync = () => {
+    const pro = sel.value === 'pro';
+    document.getElementById('planExpGroup').style.display = pro ? '' : 'none';
+    const inp = document.getElementById('planExpInput');
+    if (pro && !inp.value) inp.value = toLocalDT(Date.now() + 30 * 86400000);
+    document.getElementById('planExpHint').textContent = pro ? '默认赠送 30 天,可自行调整' : '';
+  };
+  sel.onchange = sync;
+  sync();
+}
+
+function toLocalDT(v) {
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+async function saveUserPlan(id) {
+  const plan = document.getElementById('planSel').value;
+  const expRaw = document.getElementById('planExpInput').value;
+  const body = { plan };
+  if (plan === 'pro' && expRaw) {
+    const t = new Date(expRaw).getTime();
+    if (Number.isNaN(t)) { toast('到期时间格式无效', 'warning'); return; }
+    if (t <= Date.now()) { toast('到期时间已过去,保存后将立即视为过期', 'warning'); }
+    body.expires_at = new Date(t).toISOString();
+  }
+  try {
+    await api('/api/admin/users/' + id + '/plan', { method: 'PUT', body });
+    toast('套餐已更新', 'success');
+    closeModal();
+    loadUsers();
+  } catch (err) { toast(err.message, 'error'); }
 }
 
 async function adminDeleteAccount(id, email) {

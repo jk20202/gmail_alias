@@ -11,9 +11,40 @@ const State = {
   oauthTimer: null,     // OAuth 轮询定时器
   deviceTimer: null,    // 微软 Device Code 轮询定时器
   gDeviceTimer: null,   // 谷歌 Device Code 轮询定时器
-  aliasMax: 5,          // 别名数量上限(服务端下发)
+  aliasMax: 5,          // 别名数量上限(服务端下发;0 = 不限,展示用 aliasQuotaMax() 转成 ∞)
+  aliasMaxRaw: 5,       // 服务端原始值,0 表示不限,别用 `|| 5` 吞掉
   aliasTtlMs: 3600000,  // 别名有效期(服务端下发)
+  planLabel: '',        // 当前用户套餐名称(服务端下发,来自管理员热配置)
+  aliasRenewable: true, // 当前套餐是否允许续期
+  unsupportedDomains: [], // 不支持 + 别名的邮箱域名清单(服务端下发,不再写死前端)
 };
+
+// 别名上限展示值:0 表示不限 → '∞'
+function aliasQuotaMax() {
+  const raw = Number(State.aliasMaxRaw);
+  return (Number.isFinite(raw) && raw > 0) ? raw : Infinity;
+}
+// 别名有效期文案:按小时/天自适应
+function aliasTtlLabel() {
+  const ms = Number(State.aliasTtlMs) || 3600000;
+  const h = ms / 3600000;
+  if (h >= 24 && h % 24 === 0) return (h / 24) + ' 天';
+  if (h >= 1) return (h % 1 === 0 ? h : h.toFixed(1)) + ' 小时';
+  return Math.max(1, Math.round(ms / 60000)) + ' 分钟';
+}
+// 从 /api/account/aliases 等接口的套餐视图同步到全局 State
+function applyPlanView(data) {
+  if (!data) return;
+  if (typeof data.max === 'number') {
+    State.aliasMaxRaw = data.max;
+    State.aliasMax = data.max;
+  }
+  if (typeof data.ttl_ms === 'number' && data.ttl_ms > 0) State.aliasTtlMs = data.ttl_ms;
+  if (typeof data.plan_label === 'string') State.planLabel = data.plan_label;
+  if (typeof data.alias_renewable === 'boolean') State.aliasRenewable = data.alias_renewable;
+  if (Array.isArray(data.unsupported_domains)) State.unsupportedDomains = data.unsupported_domains;
+  if (typeof renderPlanRow === 'function') renderPlanRow();
+}
 
 // localStorage 持久化键
 const LS_TOKEN = 'mail_alias_token';

@@ -8,9 +8,48 @@
 // 统一转发地址(catch-all),所有邮箱都引导转发到这里
 let unifiedForward = null;
 
+/* ============ v3: 邮箱访问策略(三态) ============
+ * private   仅自己
+ * public    公开免费   —— 所有用户可用,会出现在大家的「可用邮箱」列表里
+ * subscriber 仅订阅用户 —— 不进任何列表,订阅用户输入地址按需查找
+ * 后端 src/authz.ts 是唯一判定入口;这里只负责采集与展示。 */
+const ACCESS_OPTIONS = [
+  { value: 'private', label: '仅自己' },
+  { value: 'public', label: '公开免费' },
+  { value: 'subscriber', label: '仅订阅用户' },
+];
+function accessLabel(v) {
+  const o = ACCESS_OPTIONS.find(x => x.value === v);
+  return o ? o.label : '仅自己';
+}
+function accessOf(acc) { return acc && acc.access ? acc.access : (acc && acc.is_public ? 'public' : 'private'); }
+function accessSelectHTML(id, selected, attrs) {
+  return `<select id="${esc(id)}" class="form-control" style="width:auto; min-width:132px; padding:4px 8px;" ${attrs || ''}>`
+    + ACCESS_OPTIONS.map(o => `<option value="${o.value}" ${o.value === selected ? 'selected' : ''}>${o.label}</option>`).join('')
+    + '</select>';
+}
+// 列表里直接改策略
+async function setMailboxAccess(id, access) {
+  try {
+    await api('/api/account/mail_accounts/' + id + '/public', { method: 'PUT', body: { access } });
+    toast('访问策略已改为「' + accessLabel(access) + '」', 'success');
+  } catch (err) { toast(err.message, 'error'); }
+  loadMyAccounts(true);
+  if (typeof loadAvailableAccounts === 'function') loadAvailableAccounts();
+}
+// 不支持别名的域名清单: 以管理员后台配置为准(由 /api/account/aliases/limits 下发),未加载时用内置兜底
+function isUnsupportedAliasDomain(domain) {
+  const d = (domain || '').toLowerCase();
+  const list = (typeof State !== 'undefined' && Array.isArray(State.unsupportedDomains) && State.unsupportedDomains.length)
+    ? State.unsupportedDomains : UNSUPPORTED_ALIAS_DOMAINS;
+  return list.includes(d);
+}
+
 async function initAccountPage() {
   fillAccountInfo();
   loadCatchallConfig();
+  // 套餐视图(别名上限 / 不支持别名的域名清单 / 邮箱数上限) —— 用户可能直接打开账户页而没经过邮件页
+  try { applyPlanView(await api('/api/account/aliases/limits')); } catch (e) { /* 非关键 */ }
   await loadMyAccounts(true);
   // 监听 OAuth 跳转授权成功后子窗口 postMessage
   window.addEventListener('message', onOAuthMessage);
@@ -53,9 +92,29 @@ function fillAccountInfo() {
   setText('accCreatedAt', fmtTime(u.created_at));
   // 上次登录时间(ISO 字符串,可能为 null —— 新账号 / 历史没记录时显示「从未登录」)
   setText('accLastLogin', u.last_login ? fmtTime(u.last_login) : '从未登录');
+  renderPlanRow();
   setText('apiKeyText', u.api_key);
   const copyBtn = document.getElementById('btnCopyApiKey');
   if (copyBtn) copyBtn.onclick = () => copyText(u.api_key);
+}
+
+// 「当前套餐」一行: 名称来自管理员热配置(State.planLabel),到期时间来自 users.plan_expires_at
+function renderPlanRow() {
+  const el = document.getElementById('accPlan');
+  if (!el) return;
+  const u = State.user || {};
+  const label = State.planLabel || (u.plan === 'pro' ? 'Pro' : '免费版');
+  if (u.is_admin) { el.innerHTML = `<span class="badge badge-primary">${esc(label)}</span> <span class="text-light" style="font-size:12px">管理员</span>`; return; }
+  if (u.plan === 'pro' && u.plan_active === false) {
+    el.innerHTML = `<span class="badge badge-gray">订阅已过期</span> <span class="text-light" style="font-size:12px">当前按「${esc(label)}」权益计</span>`;
+    return;
+  }
+  if (u.plan === 'pro') {
+    const exp = u.plan_expires_at ? ` · 到期 ${fmtTime(u.plan_expires_at)}` : ' · 长期有效';
+    el.innerHTML = `<span class="badge badge-primary">${esc(label)}</span><span class="text-light" style="font-size:12px">${u.plan_active === false ? ' · 已过期' : esc(exp)}</span>`;
+  } else {
+    el.innerHTML = `<span class="badge badge-gray">${esc(label)}</span>`;
+  }
 }
 
 /* ============ 修改密码弹窗 ============ */
@@ -133,7 +192,7 @@ function renderMyAccounts(list, box) {
       <th>邮箱</th>
       <th title="是否允许为该邮箱生成别名地址（绑定时可开启，默认关闭）">别名支持</th>
       <th title="是否已收到从原邮箱转发过来的邮件">收信状态</th>
-      <th>是否公开</th>
+      <th title="谁能使用这个邮箱：仅自己 / 公开免费（所有人可用且会出现在可用列表）/ 仅订阅用户（不出现在列表，按需查找）">访问策略</th>
       <th>操作</th>
     </tr></thead>
     <tbody>${list.map(a => `
@@ -146,13 +205,7 @@ function renderMyAccounts(list, box) {
         </td>
         <td>${aliasSupportBadge(a)}</td>
         <td id="acc-status-${esc(a.id)}"><span class="badge badge-gray">检测中...</span></td>
-        <td>
-          <label class="switch" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer">
-            <input type="checkbox" ${a.is_public ? 'checked' : ''} onchange="togglePublic('${esc(a.id)}', this.checked)">
-            <span class="track"></span>
-            <span>${a.is_public ? '公开' : '私有'}</span>
-          </label>
-        </td>
+        <td>${accessSelectHTML('acc-access-' + esc(a.id), accessOf(a), `onchange="setMailboxAccess('${esc(a.id)}', this.value)"`)}</td>
         <td>
           <button class="btn btn-secondary btn-sm" onclick="openEditAccount('${esc(a.id)}')">编辑</button>
           <button class="btn btn-danger btn-sm" onclick="deleteAccount('${esc(a.id)}','${esc(a.email)}')">删除</button>
@@ -177,7 +230,7 @@ function copyText(t) {
 // Plus 寻址(加号别名)状态徽章: 动态反映该邮箱是否支持别名收信
 function plusAddrBadge(a) {
   const domain = (a.email.split('@')[1] || '').toLowerCase();
-  if (UNSUPPORTED_ALIAS_DOMAINS.includes(domain)) {
+  if (isUnsupportedAliasDomain(domain)) {
     return '<span class="badge badge-danger" title="该域名不支持 + 别名收信，绑定后仅能读取收件箱，无法用于无限别名">✗ 不支持</span>';
   }
   const tpl = a.alias_template || '';
@@ -205,13 +258,9 @@ async function probeAuthStatus(id) {
   }
 }
 
+// 兼容旧调用:按 is_public 布尔切换(内部映射到三态策略)
 async function togglePublic(id, isPublic) {
-  try {
-    await api('/api/account/mail_accounts/' + id + '/public', { method: 'PUT', body: { is_public: isPublic } });
-    toast(isPublic ? '已设为公开,其他用户可使用此邮箱' : '已设为私有', 'success');
-    loadMyAccounts(true);
-    if (typeof loadAvailableAccounts === 'function') loadAvailableAccounts();
-  } catch (err) { toast(err.message, 'error'); loadMyAccounts(true); }
+  return setMailboxAccess(id, isPublic ? 'public' : 'private');
 }
 
 async function regenApiKey() {
@@ -269,10 +318,8 @@ function openBindModal() {
       ${aliasRuleFieldHTML('bindAliasTpl', '{local}+{label}@{domain}')}
     </div>
     <div class="form-group">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="bindPublic">
-        <span>公开共享<small class="form-hint" style="margin-left:6px">其他用户可使用此邮箱及其别名</small></span>
-      </label>
+      <label class="form-label">访问策略<small class="form-hint" style="margin-left:6px">谁能使用这个邮箱</small></label>
+      ${accessSelectHTML('bindAccess', 'private')}
     </div>`;
   showModal('绑定邮箱（邮件转发方式）', body,
     '<button class="btn btn-secondary" onclick="closeModal()">取消</button>' +
@@ -290,9 +337,9 @@ async function submitMailboxBind() {
   const email = getImapField('bindEmail').toLowerCase();
   const notes = getImapField('bindNotes');
   const saEl = document.getElementById('bindSupportsAlias');
-  const pbEl = document.getElementById('bindPublic');
   const supportsAlias = !!(saEl && saEl.checked);
-  const isPublic = !!(pbEl && pbEl.checked);
+  const accEl = document.getElementById('bindAccess');
+  const access = accEl ? accEl.value : 'private';
   const aliasTpl = getImapField('bindAliasTpl');
 
   if (!email) { toast('请填写邮箱地址', 'warning'); return; }
@@ -303,7 +350,7 @@ async function submitMailboxBind() {
       method: 'POST',
       body: {
         email,
-        is_public: isPublic,
+        access,
         supports_alias: supportsAlias,
         alias_template: aliasTpl || undefined,
         notes: notes || undefined,
@@ -395,11 +442,8 @@ async function openGmailAppPasswordForm() {
     </div>
     ${aliasRuleFieldHTML('imapAliasTpl', '{local}+{label}@gmail.com')}
     <div class="form-group" style="margin-top:4px">
-      <label class="switch" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="checkbox" id="imapPublic">
-        <span class="track"></span>
-        <span>设为公开（允许其他用户使用此邮箱）</span>
-      </label>
+      <label class="form-label" style="margin-bottom:6px">访问策略<small class="form-hint" style="margin-left:6px">谁能使用这个邮箱</small></label>
+      ${accessSelectHTML('imapAccess', 'private')}
     </div>`,
     `<button class="btn btn-secondary" onclick="closeModal()">取消</button>
      <button class="btn" id="imapBindBtn">连接并绑定</button>`);
@@ -431,11 +475,8 @@ function openImapForm(prefill) {
     </div>
     ${aliasRuleFieldHTML('imapAliasTpl', prefill.alias_template || '{local}+{label}@{domain}')}
     <div class="form-group" style="margin-top:4px">
-      <label class="switch" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="checkbox" id="imapPublic" ${prefill.is_public ? 'checked' : ''}>
-        <span class="track"></span>
-        <span>设为公开（允许其他用户使用此邮箱）</span>
-      </label>
+      <label class="form-label" style="margin-bottom:6px">访问策略<small class="form-hint" style="margin-left:6px">谁能使用这个邮箱</small></label>
+      ${accessSelectHTML('imapAccess', accessOf(prefill))}
     </div>
     <details style="margin-top:8px">
       <summary style="cursor:pointer;font-size:13px;color:var(--text-light)">常见邮箱 IMAP 设置（点击展开）</summary>
@@ -487,7 +528,7 @@ function wireAliasPreview(emailId, tplId, previewId, fixedDomain) {
     const domain = m ? m[2] : (fixedDomain || 'domain.com');
     const sample = tpl.replace(/\{local\}/g, local).replace(/\{domain\}/g, domain).replace(/\{label\}/g, '标签');
     let html = '示例别名：<b>' + esc(sample) + '</b>';
-    if (UNSUPPORTED_ALIAS_DOMAINS.includes(domain.toLowerCase())) {
+    if (isUnsupportedAliasDomain(domain)) {
       html += ' <span style="color:#dc2626">⚠ 该域名不支持别名收信，绑定后仅可读取收件箱，无法创建别名。</span>';
     }
     prevEl.innerHTML = html;
@@ -505,7 +546,8 @@ async function submitImapBind() {
   // 用户名未单独填写时回退为邮箱(IMAP 登录用户名通常就是完整邮箱)
   const user = (getImapField('imapUser') || email).replace(/\s+/g, '');
   const pass = getImapField('imapPass').replace(/\s+/g, '');
-  const isPublic = document.getElementById('imapPublic') && document.getElementById('imapPublic').checked;
+  const accEl = document.getElementById('imapAccess');
+  const access = accEl ? accEl.value : 'private';
   const aliasTpl = getImapField('imapAliasTpl');
   if (!email || !host || !user || !pass) { toast('请填写邮箱、服务器与应用密码', 'warning'); return; }
   const btn = document.getElementById('imapBindBtn');
@@ -519,7 +561,7 @@ async function submitImapBind() {
         imap_port: parseInt(port, 10) || 993,
         imap_user: user,
         imap_pass: pass,
-        is_public: !!isPublic,
+        access,
         alias_template: aliasTpl || undefined,
       },
     });
@@ -541,7 +583,7 @@ async function openEditAccount(id) {
   if (!acc) { toast('未找到该邮箱', 'error'); return; }
   const domain = (acc.email.split('@')[1] || '').toLowerCase();
   const defaultTpl = acc.alias_template || '{local}+{label}@{domain}';
-  const unsupported = UNSUPPORTED_ALIAS_DOMAINS.includes(domain);
+  const unsupported = isUnsupportedAliasDomain(domain);
   const display = unifiedForward || 'alle@jkf.kdns.fr';
   showModal(`编辑邮箱 · ${esc(acc.email)}`, `
     <div class="form-group">
@@ -561,10 +603,8 @@ async function openEditAccount(id) {
       </label>
     </div>
     <div class="form-group">
-      <label class="form-label" style="display:flex; align-items:center; gap:8px">
-        <input type="checkbox" id="editIsPublic" ${acc.is_public ? 'checked' : ''}>
-        公开共享（其他用户可选用它收信）
-      </label>
+      <label class="form-label">访问策略<small class="form-hint" style="margin-left:6px">谁能使用这个邮箱</small></label>
+      ${accessSelectHTML('editAccess', accessOf(acc))}
     </div>
     ${aliasRuleFieldHTML('editAliasTpl', defaultTpl)}
     <div class="form-group">
@@ -586,7 +626,7 @@ async function submitEditSave(id) {
   const btn = document.getElementById('editSaveBtn');
   const body = {
     supports_alias: document.getElementById('editSupportsAlias')?.checked,
-    is_public: document.getElementById('editIsPublic')?.checked,
+    access: document.getElementById('editAccess')?.value || 'private',
     alias_template: getImapField('editAliasTpl') || undefined,
     notes: getImapField('editNotes') || undefined,
   };
@@ -697,7 +737,7 @@ function editReauth(acc) {
       imap_host: acc.imap_host || '',
       imap_port: acc.imap_port || '993',
       alias_template: acc.alias_template || '',
-      is_public: acc.is_public,
+      access: accessOf(acc),
     });
   } else if (acc.provider === 'gmail') {
     openGoogleBindForm();

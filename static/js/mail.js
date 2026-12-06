@@ -106,7 +106,9 @@ function openCreateAliasModal() {
       '<p>请到「我的账户」编辑对应邮箱，打开 <b>支持别名</b> 开关后再来创建别名。</p>',
       '<button class="btn btn-secondary" onclick="closeModal()">关闭</button>');
   }
-  const listAtQuota = MailState.aliases.length >= (State.aliasMax || 5);
+  const max = aliasQuotaMax();
+  const listAtQuota = MailState.aliases.length >= max;
+  const planName = State.planLabel ? `<span class="badge badge-primary" style="margin-left:6px">${esc(State.planLabel)}</span>` : '';
   const body = `
     <div class="form-group">
       <label class="form-label">主邮箱（仅显示已开启「支持别名」的邮箱）</label>
@@ -125,7 +127,9 @@ function openCreateAliasModal() {
         </button>
       </div>
     </div>
-    ${listAtQuota ? '<p class="text-danger">已到达别名上限，创建前请先停用或删除一个别名。</p>' : '<p class="form-hint">每个别名有效期 1 小时，到期自动停止收件（可在历史列表中恢复）。</p>'}
+    ${listAtQuota
+      ? '<p class="text-danger">已到达当前套餐的别名上限，创建前请先停用或删除一个别名。</p>'
+      : `<p class="form-hint">每个别名有效期 ${esc(aliasTtlLabel())}，到期自动停止收件${State.aliasRenewable ? '（可续期，也可在历史列表中恢复）' : '（当前套餐不支持续期，可在历史列表中恢复）'}。${planName}</p>`}
   `;
   showModal('创建别名', body,
     `<button class="btn btn-secondary" onclick="closeModal()">取消</button>
@@ -171,8 +175,7 @@ async function loadAliases() {
   try {
     const data = await api('/api/account/aliases');
     MailState.aliases = data.list || [];
-    State.aliasMax = data.max || 5;
-    State.aliasTtlMs = data.ttl_ms || 3600000;
+    applyPlanView(data);
     renderActiveAliases();
     updateUserAliasTag(MailState.aliases.length);
     // 默认选中第一个
@@ -193,10 +196,12 @@ function renderActiveAliases() {
   const quota = document.getElementById('aliasQuota');
   if (!box) return;
   const list = MailState.aliases;
-  const max = State.aliasMax || 5;
+  const max = aliasQuotaMax();
   if (quota) {
-    quota.innerHTML = `生效中 <strong>${list.length}</strong> / ${max}` +
-      (list.length >= max ? ' · <span class="text-danger">满</span>' : '');
+    // 0 = 不限 → 显示 ∞,且永远不出现「满」
+    const planName = State.planLabel ? `<span class="badge badge-primary" style="margin-left:6px">${esc(State.planLabel)}</span>` : '';
+    quota.innerHTML = `生效中 <strong>${list.length}</strong> / ${max === Infinity ? '∞' : max}` +
+      (max !== Infinity && list.length >= max ? ' · <span class="text-danger">满</span>' : '') + planName;
   }
 
   // v2: 「直接收信的邮箱」区块 —— 只展示自己拥有的邮箱，避免公开邮箱被他人整箱查看。
@@ -247,9 +252,9 @@ function renderActiveAliases() {
           <button class="icon-btn" title="复制别名地址" onclick="copyText('${esc(a.full)}'); event.stopPropagation();">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
           </button>
-          <button class="icon-btn" title="延期 1 小时" onclick="renewAlias('${esc(a.id)}'); event.stopPropagation();">
+          ${State.aliasRenewable ? `<button class="icon-btn" title="延期 ${esc(aliasTtlLabel())}" onclick="renewAlias('${esc(a.id)}'); event.stopPropagation();">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
-          </button>
+          </button>` : ''}
         </div>
       </div>
       <div class="ar-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
@@ -329,7 +334,7 @@ function starButton(id, on, fnName) {
 async function renewAlias(id) {
   try {
     await api('/api/account/aliases/' + id + '/renew', { method: 'POST' });
-    toast('已续期 1 小时', 'success');
+    toast('已续期 ' + aliasTtlLabel(), 'success');
     await loadAliases();
   } catch (err) { toast(err.message, 'error', 3600); }
 }
@@ -423,7 +428,7 @@ function renderAliasHistory() {
       <div class="ac-actions">
         <span class="badge ${active ? 'badge-success' : 'badge-gray'}">${active ? '生效中' : (a.status === 'expired' ? '已过期' : '已停用')}</span>
         ${active ? '' : `<button class="btn btn-xs" onclick="restoreAlias('${esc(a.id)}')">恢复启用</button>`}
-        ${active ? `<button class="btn btn-secondary btn-xs" onclick="renewAlias('${esc(a.id)}')">续期</button>` : ''}
+        ${active && State.aliasRenewable ? `<button class="btn btn-secondary btn-xs" onclick="renewAlias('${esc(a.id)}')">续期</button>` : ''}
         <button class="btn btn-secondary btn-xs" onclick="focusAlias('${esc(a.id)}')">查看收件</button>
         <button class="btn btn-danger btn-xs" onclick="deleteAliasItem('${esc(a.id)}')">删除</button>
       </div>
