@@ -50,7 +50,7 @@ jobs:
       - name: Smoke (启动 → /health → 关闭)
         run: |
           set -e
-          node scripts/init-env >/dev/null
+          node scripts/init-env.mjs >/dev/null
           sed -i 's#^BASE_URL=.*#BASE_URL=http://127.0.0.1:7799#' .env
           PORT=7799 node dist/server.mjs > /tmp/saas.log 2>&1 &
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:7799/health && break; sleep 1; done
