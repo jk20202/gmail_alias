@@ -65,14 +65,13 @@ chmod 750 "$APP_DIR" "$APP_DIR/data"
 
 # ---------- 3. 拉代码并构建 ----------
 log "克隆 $REPO@$BRANCH → $APP_DIR"
+as_app() { sudo -u "$APP_USER" env PATH="$(dirname "$(command -v node)"):$PATH" bash -c "$1"; }
 if [[ -d "$APP_DIR/.git" ]]; then
-  git -C "$APP_DIR" fetch --all --prune
-  git -C "$APP_DIR" checkout -f "$BRANCH"
-  git -C "$APP_DIR" reset --hard "origin/$BRANCH"
+  as_app "git -C '$APP_DIR' fetch --depth 50 origin '$BRANCH' && git -C '$APP_DIR' checkout -f -B '$BRANCH' 'origin/$BRANCH' && git -C '$APP_DIR' reset --hard 'origin/$BRANCH'"
 else
-  git clone --depth 1 --branch "$BRANCH" "$REPO" "$APP_DIR"
+  git clone --depth 50 --branch "$BRANCH" "$REPO" "$APP_DIR"
+  chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 fi
-chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
 log "安装依赖并构建(esbuild 打包成单文件 dist/server.mjs)"
 sudo -u "$APP_USER" env PATH="$(dirname "$(command -v node)"):$PATH" bash -c "cd '$APP_DIR' && '$NPMBIN' install --legacy-peer-deps --no-audit --no-fund && '$NPMBIN' run build"

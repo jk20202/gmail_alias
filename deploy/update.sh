@@ -19,7 +19,12 @@ PORT="${PORT:-7777}"
 
 log()  { printf '\033[1;32m==> %s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m[x] %s\033[0m\n' "$*"; exit 1; }
-as_app() { if [[ $EUID -eq 0 ]]; then sudo -u "$APP_USER" bash -c "$1"; else bash -c "$1"; fi; }
+# 以应用用户执行命令,并把 node 所在目录放进 PATH(npm 的子进程靠 PATH 找 node;sudo -u 会重置 PATH)
+as_app() {
+  local node_dir=""
+  command -v node >/dev/null 2>&1 && node_dir="$(dirname "$(command -v node)")"
+  if [[ $EUID -eq 0 ]]; then sudo -u "$APP_USER" env PATH="${node_dir:+$node_dir:}$PATH" bash -c "$1"; else bash -c "$1"; fi
+}
 # 文件归属:只有 root 能 chown;非 root 部署(用户本身=APP_USER)时跳过
 own()  { chown -R "$APP_USER:$APP_USER" "$1" 2>/dev/null || true; }
 
@@ -36,11 +41,15 @@ NODE_BIN="$(command -v node || true)"
 NPM_BIN="$(dirname "$NODE_BIN")/npm"
 [[ -x "$NPM_BIN" ]] || NPM_BIN="$(command -v npm)"
 
+# git 操作以应用用户执行: 目录归属是 APP_USER,用 root 跑会报 "dubious ownership",
+# 且 fetch/reset 之后文件归属天然正确,后面 npm ci 不需要再 chown
+git_app() { as_app "cd '$APP_DIR' && git $1"; }
 log "拉取代码 origin/$BRANCH"
-git fetch --depth 50 origin "$BRANCH"
-git checkout -f "$BRANCH" >/dev/null 2>&1 || git checkout -f -B "$BRANCH" "origin/$BRANCH"
-git reset --hard "${TARGET:-origin/$BRANCH}"
-NEW_SHA=$(git rev-parse --short HEAD)
+git_app "config --global --global --add safe.directory '$APP_DIR'" >/dev/null 2>&1 || true
+git_app "fetch --depth 50 origin '$BRANCH'"
+git_app "checkout -f -B '$BRANCH' 'origin/$BRANCH'" >/dev/null 2>&1
+git_app "reset --hard '${TARGET:-origin/$BRANCH}'"
+NEW_SHA=$(git_app "rev-parse --short HEAD")
 log "目标版本: $NEW_SHA"
 
 log "安装依赖(npm ci,不写 lockfile)+ 构建(输出到 dist.new)"
