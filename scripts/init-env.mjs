@@ -36,6 +36,14 @@ ADMIN_PASSWORD=${adminPassword}
 # 收信入口(/api/ingest/email)的 HMAC 密钥;留空 = 关闭收信入口
 INGEST_SECRET=${b64url(32)}
 
+# ---- 内置 SMTP(仅入站,给托管域名收信) ----
+# SMTP_PORT 留空则不启动。监听 25 需要单元文件里的 CAP_NET_BIND_SERVICE(deploy/mail-alias.service 已配)
+SMTP_PORT=25
+SMTP_HOST=0.0.0.0
+# STARTTLS 证书:两个路径都能读到才宣告 STARTTLS(每次握手现读,续期不用重启)
+SMTP_TLS_CERT=/opt/mail-alias/tls/fullchain.pem
+SMTP_TLS_KEY=/opt/mail-alias/tls/privkey.pem
+
 # 首次启动时的收信参数种子(之后以管理员后台「系统设置」为准)
 # UNIFIED_FORWARD_ADDRESS=alle@example.com
 # RECV_DOMAIN=example.com

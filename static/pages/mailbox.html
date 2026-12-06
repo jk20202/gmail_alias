@@ -1,0 +1,77 @@
+<div class="page-title">托管邮箱</div>
+<div class="page-desc">把自己的主邮箱接进来统一收信、查找并保存共享邮箱、托管自己的域名</div>
+
+<div class="card-stack">
+  <!--
+    v3 托管邮箱页: 原「我的账户 → 邮箱绑定」卡整体迁入,再叠加「共享邮箱」与「托管域名」
+  -->
+  <div class="card">
+    <div class="card-header"><h3>我的邮箱</h3></div>
+    <div class="card-body">
+      <p class="form-hint" style="margin-bottom:12px">
+        只需填写<b>主邮箱地址</b>即可添加，<b>无需 OAuth 授权、无需应用密码</b>。
+        在原邮箱里把收到的邮件<b>自动转发到 <span class="mono" id="unifiedForwardAddr">加载中...</span></b>，就能在这里统一收信。
+        系统会根据收件地址自动归属到对应邮箱或别名；添加时可设置是否<b>支持别名</b>（默认关闭）以及<b>访问策略</b>。
+      </p>
+      <div class="bind-actions" style="display:flex; gap:10px; margin-bottom:16px; flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="openBindModal()">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
+          添加邮箱
+        </button>
+        <button class="btn btn-outline" onclick="openForwardDiagnose()">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          收信诊断
+        </button>
+        <span class="form-hint" id="myMailboxQuota" style="margin-left:auto; align-self:center"></span>
+      </div>
+      <div id="myAccounts"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-header"><h3>查找共享邮箱</h3></div>
+      <div class="card-body">
+        <p class="form-hint" style="margin-bottom:10px">
+          「公开免费」的邮箱会直接出现在邮件页的可选列表里。「仅订阅用户」的邮箱出于隐私<b>不会出现在任何列表</b>，
+          知道地址的话在这里输入即可查找并保存到自己的列表（每次使用仍会校验权限）。
+        </p>
+        <div style="display:flex; gap:8px">
+          <input type="email" id="lookupMailboxInput" class="form-control mono" placeholder="someone@example.com" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();lookupMailbox();}">
+          <button class="btn btn-secondary" id="lookupMailboxBtn" onclick="lookupMailbox()" style="white-space:nowrap">查找</button>
+        </div>
+        <div id="lookupMailboxResult" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3>已保存的共享邮箱</h3></div>
+      <div class="card-body">
+        <p class="form-hint" style="margin-bottom:10px">由其他用户托管、你有权使用的邮箱。取消保存只是从你的列表移除，不影响邮箱本身。</p>
+        <div id="savedSharedMailboxes"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
+      <div>
+        <h3>托管域名</h3>
+        <p class="form-hint" style="margin:4px 0 0">把域名的 MX 指向收信入口后，<span class="mono">任意名字@你的域名</span> 都能收信并生成别名。域名始终由你掌控，随时可撤回。</p>
+      </div>
+      <span class="form-hint" id="domainQuota"></span>
+    </div>
+    <div class="card-body">
+      <div id="domainAddBox" style="display:flex; gap:8px; align-items:flex-start; flex-wrap:wrap; margin-bottom:16px">
+        <div style="flex:1; min-width:220px">
+          <input type="text" id="domainInput" class="form-control mono" placeholder="example.com" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();addDomain();}">
+        </div>
+        <select id="domainAccess" class="form-control" style="width:auto; min-width:132px"></select>
+        <button class="btn btn-primary" id="domainAddBtn" onclick="addDomain()">添加域名</button>
+      </div>
+      <div id="domainLocked" class="locked-box hidden"></div>
+      <div id="domainDnsGuide" class="dns-guide hidden"></div>
+      <div id="domainList"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+</div>

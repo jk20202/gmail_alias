@@ -10,5 +10,5 @@ compatibility_date = "2026-01-01"
 # 邮件 Worker 不需要太多 CPU,免费套餐足够;它只做一次 HMAC + 一次 fetch
 
 [vars]
-INGEST_URL = "http://43.133.26.171:7777/api/ingest/email"
+INGEST_URL = "https://koola.cc.cd/api/ingest/email"
 # INGEST_SECRET 用 wrangler secret put 设置,不要写在这里

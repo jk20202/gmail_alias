@@ -15,6 +15,10 @@ const State = {
   aliasMaxRaw: 5,       // 服务端原始值,0 表示不限,别用 `|| 5` 吞掉
   aliasTtlMs: 3600000,  // 别名有效期(服务端下发)
   planLabel: '',        // 当前用户套餐名称(服务端下发,来自管理员热配置)
+  siteName: '',         // 站点名(来自 /api/public/config site.name)
+  planMaxMailAccounts: 0, // 当前套餐可托管邮箱数(服务端下发;0 = 不限)
+  planMaxDomains: 0,    // 当前套餐可托管域名数(服务端下发;0 = 不可托管)
+  hostedDomainsEnabled: false, // 系统是否开放自助托管域名(服务端下发)
   aliasRenewable: true, // 当前套餐是否允许续期
   unsupportedDomains: [], // 不支持 + 别名的邮箱域名清单(服务端下发,不再写死前端)
 };
@@ -42,7 +46,10 @@ function applyPlanView(data) {
   if (typeof data.ttl_ms === 'number' && data.ttl_ms > 0) State.aliasTtlMs = data.ttl_ms;
   if (typeof data.plan_label === 'string') State.planLabel = data.plan_label;
   if (typeof data.alias_renewable === 'boolean') State.aliasRenewable = data.alias_renewable;
+  if (typeof data.max_mail_accounts === 'number') State.planMaxMailAccounts = data.max_mail_accounts;
+  if (typeof data.max_domains === 'number') State.planMaxDomains = data.max_domains;
   if (Array.isArray(data.unsupported_domains)) State.unsupportedDomains = data.unsupported_domains;
+  if (typeof renderMyMailboxQuota === 'function' && State.tab === 'mailbox') renderMyMailboxQuota();
   if (typeof renderPlanRow === 'function') renderPlanRow();
 }
 
@@ -58,6 +65,8 @@ const NAV_ICONS = {
   docs: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
   users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  mailbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  pricing: '<rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/>',
 };
 
 function svgIcon(name, size) {
@@ -68,8 +77,8 @@ function svgIcon(name, size) {
 /* ============ 多页面独立 URL 路由 ============ */
 // 每个功能页拥有独立、可分享、可书签、刷新不 404 的路径
 const TAB_PATHS = {
-  mail: '/mail', account: '/account', webhook: '/webhook',
-  docs: '/docs', users: '/users', settings: '/settings',
+  mail: '/mail', account: '/account', mailbox: '/mailbox', webhook: '/webhook',
+  docs: '/docs', users: '/users', settings: '/settings', pricing: '/pricing',
 };
 const PATH_TABS = Object.fromEntries(Object.entries(TAB_PATHS).map(([k, v]) => [v, k]));
 function pathToTab(pathname) {
@@ -317,10 +326,12 @@ async function checkRegistrationAllowed() {
 const PAGE_INIT = {
   mail: () => initMailPage(),
   account: () => initAccountPage(),
+  mailbox: () => initMailboxPage(),
   webhook: () => initWebhookPage(),
   docs: () => initDocsPage(),
   users: () => initUsersPage(),
   settings: () => initSettingsPage(),
+  pricing: () => initPricingPage(),
 };
 
 // 页面 HTML 本地缓存:首次加载后缓存,后续切换直接渲染,不再有转圈等待
@@ -328,11 +339,13 @@ const PAGE_HTML_CACHE = {};
 
 const PAGE_META = {
   mail: { title: '邮件查询', desc: '聚合查询所有生效别名邮箱的收件，支持全文模糊搜索' },
-  account: { title: '我的账户', desc: '个人信息、API Key、OAuth 邮箱绑定与登录密码' },
+  account: { title: '我的账户', desc: '个人信息、API Key、当前套餐与登录密码' },
+  mailbox: { title: '托管邮箱', desc: '绑定主邮箱、查找共享邮箱、托管自己的域名' },
   webhook: { title: 'Webhook 订阅', desc: '新邮件主动推送到飞书 / 钉钉 / 自定义地址' },
   docs: { title: 'API 文档', desc: '接口说明与调用示例' },
   users: { title: '用户管理', desc: '管理系统用户、别名与绑定的邮箱' },
-  settings: { title: '系统设置', desc: 'OAuth 凭据、注册开关、运行统计与调用日志' },
+  settings: { title: '系统设置', desc: '运营配置、支付设置、托管域名、运行统计与调用日志' },
+  pricing: { title: '订阅与账单', desc: '当前套餐、升级订阅与历史订单' },
 };
 
 function toggleSidebar(open) {
@@ -362,9 +375,16 @@ function renderApp() {
       label: '邮箱服务',
       items: [
         { key: 'mail', label: '邮件查询', icon: 'mail' },
-        { key: 'account', label: '我的账户', icon: 'account' },
+        { key: 'mailbox', label: '托管邮箱', icon: 'mailbox' },
         { key: 'webhook', label: 'Webhook 订阅', icon: 'webhook' },
         { key: 'docs', label: 'API 文档', icon: 'docs' },
+      ],
+    },
+    {
+      label: '账户',
+      items: [
+        { key: 'account', label: '我的账户', icon: 'account' },
+        { key: 'pricing', label: '订阅与账单', icon: 'pricing' },
       ],
     },
   ];
@@ -412,8 +432,9 @@ async function switchTab(key, opts = {}) {
   const meta = PAGE_META[key] || { title: key, desc: '' };
   document.getElementById('topbarTitle').textContent = meta.title;
   document.getElementById('topbarDesc').textContent = meta.desc;
+  updateDocTitle();
   const actions = document.getElementById('topbarActions');
-  if (actions) actions.innerHTML = '';
+  if (actions) { actions.innerHTML = ''; renderTopThemeToggle(); }
 
   const main = document.getElementById('appMain');
   // 命中本地缓存: 直接渲染,零等待(首次加载后所有页面均会被预加载缓存)
@@ -434,9 +455,89 @@ async function switchTab(key, opts = {}) {
 }
 
 /* ============================================================
+ * 深浅色主题(控制台): html[data-theme=dark],选择持久化在 localStorage
+ * ============================================================ */
+const LS_THEME = 'mail_alias_theme';
+const THEME_SVG = {
+  dark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>',
+  light: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+};
+// 顶栏的主题按钮会被 switchTab 重绘 t-actions 清掉,由 renderTopThemeToggle() 重新放入
+function renderTopThemeToggle() {
+  const actions = document.getElementById('topbarActions');
+  if (!actions) return;
+  let btn = document.getElementById('themeToggleTop');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'themeToggleTop';
+    btn.className = 'icon-btn sidebar-theme-toggle';
+    btn.onclick = toggleTheme;
+    actions.appendChild(btn);
+  }
+  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  btn.innerHTML = THEME_SVG[dark ? 'light' : 'dark'];
+  btn.title = dark ? '切换到浅色' : '切换到深色';
+  btn.setAttribute('aria-label', btn.title);
+}
+function applyTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+  localStorage.setItem(LS_THEME, t);
+  // 当前是深色 → 按钮显示「太阳」(点了变浅色)
+  const btn = document.getElementById('themeToggle');
+  if (btn) {
+    btn.innerHTML = THEME_SVG[t === 'dark' ? 'light' : 'dark'];
+    btn.title = t === 'dark' ? '切换到浅色' : '切换到深色';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  renderTopThemeToggle();
+}
+function toggleTheme() {
+  applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+}
+
+/* ============ 品牌名(管理员热配置 site.name / site.tagline) ============
+ * 页面上带 data-site-name / data-site-tagline 的元素统一替换;
+ * 公共配置接口不需要登录,失败时保留 HTML 里的默认文案。 */
+function applySiteBrand(cfg) {
+  if (!cfg || !cfg.site) return;
+  const name = (cfg.site.name || '').trim();
+  const tagline = (cfg.site.tagline || '').trim();
+  if (name) {
+    State.siteName = name;
+    document.querySelectorAll('[data-site-name]').forEach(el => { el.textContent = name; });
+  }
+  if (tagline) document.querySelectorAll('[data-site-tagline]').forEach(el => { el.textContent = tagline; });
+  updateDocTitle();
+}
+function updateDocTitle() {
+  const meta = PAGE_META[State.tab];
+  const name = State.siteName || '';
+  document.title = meta ? (meta.title + (name ? ' · ' + name : '')) : (name || document.title);
+}
+
+/* ============================================================
  * 启动入口
  * ============================================================ */
 (async function init() {
+  applyTheme(localStorage.getItem(LS_THEME) || 'light');
+  // 品牌名: 非阻塞
+  fetch('api/public/config').then(r => r.json()).then(j => applySiteBrand(j && j.data)).catch(() => {});
+
+  // OAuth / 设备码授权子窗口 postMessage: 全局只注册一次(绑定成功后刷新托管邮箱页)
+  window.addEventListener('message', e => {
+    if (!e.data || typeof e.data !== 'object') return;
+    if (e.data.type === 'oauth_bind_success') {
+      toast((e.data.email || '邮箱') + ' 绑定成功', 'success');
+      if (typeof loadMyAccounts === 'function') loadMyAccounts(true);
+      if (typeof loadAvailableAccounts === 'function') loadAvailableAccounts();
+    } else if (e.data.type === 'oauth_bind_failed') {
+      toast(e.data.message || '绑定失败', 'error', 5000);
+    }
+  });
+  const themeBtn = document.getElementById('themeToggle');
+  if (themeBtn) themeBtn.onclick = toggleTheme;
+
   const token = localStorage.getItem(LS_TOKEN);
   const userJson = localStorage.getItem(LS_USER);
   if (token && userJson) {
@@ -472,6 +573,9 @@ async function switchTab(key, opts = {}) {
       });
   } else {
     showLoginView();
+    updateDocTitle();
+    // 落地页「免费开始」带 ?mode=register 直达注册页
+    if (/[?&]mode=register/.test(location.search)) switchLoginTab('register');
   }
 
   // 注册开关: 非阻塞,失败不影响主流程

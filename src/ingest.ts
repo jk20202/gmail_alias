@@ -11,7 +11,7 @@
 //   - INGEST_SECRET 未配置时整个入口返回 404(等于不存在)
 import type { Env, EmailRow } from './types';
 import { HTTPError, type Ctx } from './routes';
-import { emailHandler, schedulePush } from './email';
+import { emailHandler, schedulePush, resolveOwner } from './email';
 import { peekAppConfig } from './appconfig';
 
 const MAX_SKEW_SECONDS = 600;
@@ -92,9 +92,10 @@ export async function ingestEmail(ctx: Ctx): Promise<Response> {
     throw new HTTPError(401, '签名已过期');
   }
 
-  const maxBytes = Math.max(1, peekAppConfig(ctx.env).mail.raw_max_mb) * 1024 * 1024;
   const raw = await ctx.req.arrayBuffer();
   if (raw.byteLength === 0) throw new HTTPError(400, '空邮件');
+  // 超限返回 413:relay Worker 据此直接丢弃(不退信),其它非 2xx 才退信
+  const maxBytes = Math.max(1, peekAppConfig(ctx.env).mail.raw_max_mb) * 1024 * 1024;
   if (raw.byteLength > maxBytes) throw new HTTPError(413, '邮件超过大小上限');
 
   const expected = (await hmacHex(secret, raw)).toLowerCase();
@@ -102,15 +103,29 @@ export async function ingestEmail(ctx: Ctx): Promise<Response> {
     throw new HTTPError(403, '签名无效');
   }
 
-  const parsed = splitRawMime(raw);
-  if (!parsed) throw new HTTPError(400, '无法解析邮件');
+  const outcome = await deliverRawMime(
+    ctx.env, raw,
+    (ctx.req.headers.get('x-envelope-from') || '').trim(),
+    (ctx.req.headers.get('x-envelope-to') || '').trim(),
+  );
+  return Response.json({
+    code: 0, msg: outcome.reason ? 'rejected' : 'accepted',
+    data: { accepted: outcome.accepted, reason: outcome.reason },
+  });
+}
 
-  // 信封收件人由投递方(SMTP / relay Worker)显式给出;头部里的 To 不能替代它
-  const envelopeTo = (ctx.req.headers.get('x-envelope-to') || '').trim();
-  const envelopeFrom = (ctx.req.headers.get('x-envelope-from') || '').trim() || parsed.from;
+// 把一封原始 MIME 交给主收信流程(HTTP 收信入口与内置 SMTP 共用这一段)。
+// envelopeTo 由投递方显式给出 —— 头部里的 To 不能替代它(转发链路下 To 往往是别名或原地址)。
+export async function deliverRawMime(
+  env: Env, raw: ArrayBuffer, envelopeFrom: string, envelopeTo: string,
+  owner?: { accountId: string; aliasId: string | null },
+): Promise<{ accepted: boolean; reason: string | null }> {
+  const parsed = splitRawMime(raw);
+  if (!parsed) return { accepted: false, reason: 'Unparseable message' };
+
   let rejectReason: string | null = null;
   const message = {
-    from: envelopeFrom,
+    from: envelopeFrom || parsed.from,
     to: envelopeTo,
     headers: parsed.headers,
     raw: new Blob([raw]).stream(),
@@ -119,15 +134,21 @@ export async function ingestEmail(ctx: Ctx): Promise<Response> {
     forward(_rcptTo: string, _headers?: Headers) { /* 本部署不转发 */ },
   } as unknown as ForwardableEmailMessage;
 
-  const accountId = await emailHandler(message, ctx.env, {
+  const accountId = await emailHandler(message, env, {
     waitUntil(p: Promise<unknown>) { p.catch(e => console.error('[ingest] push failed:', e)); },
     passThroughOnException() { /* noop */ },
-  } as unknown as ExecutionContext);
-  if (accountId) schedulePush(ctx.env, accountId).catch(e => console.error('[ingest] schedulePush:', e));
-  return Response.json({
-    code: 0, msg: rejectReason ? 'rejected' : 'accepted',
-    data: { accepted: !!accountId, reason: rejectReason },
-  });
+  } as unknown as ExecutionContext, owner);
+  if (accountId) schedulePush(env, accountId).catch(e => console.error('[ingest] schedulePush:', e));
+  return { accepted: !!accountId, reason: rejectReason };
+}
+
+// SMTP 在 RCPT TO 阶段调用:该地址在本站是否有明确的收件归属(别名 / 邮箱 / 生效中的托管域名)。
+// 不走兜底邮箱:直接投到本站的陌生地址一律拒收。
+export async function resolveRecipient(env: Env, addr: string): Promise<string | null> {
+  const a = String(addr || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/.test(a)) return null;
+  const r = await resolveOwner(env, [a], a, { allowCatchAll: false });
+  return r ? r.accountId : null;
 }
 
 // 给 relay Worker / SMTP 投递端复用的签名算法说明见 deploy/README;此处导出便于离线测试。

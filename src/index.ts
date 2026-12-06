@@ -13,7 +13,7 @@ import { emailHandler, schedulePush } from './email';
 import { ingestEmail } from './ingest';
 
 // 请求体是原始字节的接口(不能走统一的 JSON 解析)
-const RAW_BODY_PATHS = new Set(['/api/ingest/email']);
+const RAW_BODY_PATHS = new Set(['/api/ingest/email', '/api/waffo/webhook']);
 
 // CORS 头
 const CORS_HEADERS: Record<string, string> = {
@@ -71,8 +71,26 @@ const ROUTE_TABLE: RouteEntry[] = [
   // v3 SaaS: 管理员设置用户套餐 / 按地址查找邮箱(订阅专属资源按需校验)
   buildRoute('PUT',  '/api/admin/users/:id/plan', routes.adminSetUserPlan),
   buildRoute('POST', '/api/account/mail_accounts/lookup', routes.accountLookupMailbox),
+  buildRoute('DELETE', '/api/account/mail_accounts/:id/save', routes.accountUnsaveMailbox),
   // v3 SaaS: 云服务器收信入口(HMAC 签名的原始 MIME)
   buildRoute('POST', '/api/ingest/email',       ingestEmail),
+  // v3 SaaS: 支付回调(原始 body 验签) + 定价 / 订阅 / 账单
+  buildRoute('POST', '/api/waffo/webhook',         routes.waffoWebhook),
+  buildRoute('GET',  '/api/billing',               routes.billingOverview),
+  buildRoute('GET',  '/api/billing/orders',        routes.billingOrders),
+  buildRoute('POST', '/api/billing/checkout',      routes.billingCheckout),
+  buildRoute('GET',  '/api/admin/waffo',           routes.adminWaffoGet),
+  buildRoute('PUT',  '/api/admin/waffo',           routes.adminWaffoSave),
+  buildRoute('POST', '/api/admin/waffo/sync',      routes.adminWaffoSync),
+  buildRoute('GET',  '/api/admin/orders',          routes.adminListAllOrders),
+  // v3 SaaS: 托管域名
+  buildRoute('GET',  '/api/account/domains',       routes.accountListDomains),
+  buildRoute('POST', '/api/account/domains',       routes.accountAddDomain),
+  buildRoute('POST', '/api/account/domains/:id/check',  routes.accountCheckDomain),
+  buildRoute('PUT',  '/api/account/domains/:id/access', routes.accountDomainAccess),
+  buildRoute('DELETE', '/api/account/domains/:id', routes.accountDeleteDomain),
+  buildRoute('GET',  '/api/admin/domains',         routes.adminListAllDomains),
+  buildRoute('PUT',  '/api/admin/domains/:id',     routes.adminSetDomainStatus),
   buildRoute('GET',  '/api/admin/mail_accounts',     routes.adminListAllAccounts),
   buildRoute('PUT',  '/api/admin/mail_accounts/:id', routes.adminUpdateAccount),
   buildRoute('DELETE', '/api/admin/mail_accounts/:id', routes.adminDeleteAccount),

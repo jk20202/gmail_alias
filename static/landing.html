@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="中转邮局 - 把主邮箱和自己的域名接进来，为每个网站生成独立别名地址；邮件照常进原收件箱，Webhook 实时推送。">
+<title>中转邮局 · 一个主邮箱，无限别名</title>
+<link rel="stylesheet" href="css/landing.css?v=20261207a">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><text x='16' y='23' font-size='19' font-family='sans-serif' font-weight='bold' fill='white' text-anchor='middle'>A</text></svg>">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="/"><span class="brand-mark">A</span><span data-site-name>中转邮局</span></a>
+    <nav class="nav-links">
+      <a href="#features">功能</a>
+      <a href="#domain">域名接入</a>
+      <a href="#access">访问策略</a>
+      <a href="#pricing">定价</a>
+      <a href="/docs">文档</a>
+    </nav>
+    <div class="nav-right">
+      <a class="btn btn-ghost btn-sm" href="/login">登录</a>
+      <a class="btn btn-primary btn-sm" href="/login?mode=register">免费开始</a>
+    </div>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="wrap">
+    <span class="pill"><b>v3</b> 托管邮箱 · 托管域名 · 订阅制</span>
+    <h1>一个主邮箱，<br>无限别名。<span class="dim">你的域名，也可以。</span></h1>
+    <p class="lead" data-site-tagline>把 Gmail、Outlook、iCloud 或你自己的域名接进来，为每个网站生成一个独立的别名地址。邮件照常进原收件箱，Webhook 实时推到飞书、钉钉或任意 URL。</p>
+    <div class="hero-cta">
+      <a class="btn btn-primary" href="/login?mode=register">免费开始</a>
+      <a class="btn btn-ghost" href="#pricing">查看定价</a>
+      <span class="hero-note">免费档无需付款信息</span>
+    </div>
+  </div>
+
+  <div class="hero-shot">
+    <div class="wrap">
+      <div class="shot-frame">
+        <div class="shot-scale">
+          <div class="shot-inner">
+            <!-- 控制台静态示意(仅用于展示,数据为示例) -->
+            <div class="app">
+              <aside class="side">
+                <a class="brand" href="#"><span class="brand-mark">A</span><span data-site-name>中转邮局</span></a>
+                <div>
+                  <div class="grp">邮箱服务</div>
+                  <a class="it on" href="#"><i></i>邮件查询<span class="k">3</span></a>
+                  <a class="it" href="#"><i></i>托管邮箱</a>
+                  <a class="it" href="#"><i></i>Webhook 订阅</a>
+                  <a class="it" href="#"><i></i>API 文档</a>
+                </div>
+                <div>
+                  <div class="grp">账户</div>
+                  <a class="it" href="#"><i></i>订阅与账单</a>
+                </div>
+                <div class="me"><span class="av">A</span><div><b>alice</b><span>免费版</span></div></div>
+              </aside>
+              <div class="main">
+                <div class="top">
+                  <span class="crumb">邮箱服务 / <b>邮件查询</b></span>
+                  <span class="plan-pill"><i></i>免费版</span>
+                  <div class="search">搜索别名、邮箱、域名…<kbd>⌘K</kbd></div>
+                </div>
+                <div class="content">
+                  <div>
+                    <div class="ph"><div><h2>别名地址</h2><p>为每个网站生成一个独立地址，随时停用</p></div></div>
+                    <div class="list">
+                      <div class="lh"><span>别名地址</span><span>邮箱</span><span>状态</span><span></span></div>
+                      <div class="row"><span class="addr">alice<span>+</span>shop<span>@</span>outlook.com</span><span class="muted">主邮箱</span><span class="state"><i></i>生效中</span><span></span></div>
+                      <div class="row"><span class="addr">netflix<span>@</span>mail.example.com</span><span class="muted">托管域名</span><span class="state"><i></i>生效中</span><span></span></div>
+                      <div class="row"><span class="addr">alice<span>+</span>forum<span>@</span>outlook.com</span><span class="muted">主邮箱</span><span class="state warn"><i></i>已过期</span><span></span></div>
+                    </div>
+                  </div>
+                  <aside class="panel">
+                    <h3>生成别名</h3>
+                    <p class="d">选择邮箱，输入标签，立即得到一个新地址</p>
+                    <label class="field"><span>邮箱</span><div class="inp">alice@outlook.com</div></label>
+                    <label class="field"><span>标签</span><div class="inp">shop</div></label>
+                    <div class="result on"><span>alice+shop@outlook.com</span></div>
+                    <div class="lock"><b>托管域名仅订阅档可用</b>升级后可接入自己的域名，并选择是否公开给其他人使用。<a href="#pricing">查看订阅方案 →</a></div>
+                  </aside>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="features">
+  <div class="wrap">
+    <span class="kicker">01 — 功能</span>
+    <h2>三类资源，一套权限。</h2>
+    <p class="sub">无论是别人的主邮箱还是你自己的域名，接入方式不同，但都用同一套「谁能用」的策略来管理。</p>
+    <div class="grid-3">
+      <div>
+        <div class="icon-box"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#f7f8f8" stroke-width="1.4"><rect x="1.5" y="3" width="13" height="10" rx="2"/><path d="m2 4.5 6 4.5 6-4.5"/></svg></div>
+        <h3>托管主邮箱</h3>
+        <p>支持加号别名的主邮箱都能接入：在原邮箱设置一次自动转发，之后所有别名邮件照常到达。</p>
+        <div class="chips"><span class="chip">Gmail</span><span class="chip">Outlook</span><span class="chip">iCloud</span><span class="chip">自建邮箱</span></div>
+      </div>
+      <div>
+        <div class="icon-box"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#f7f8f8" stroke-width="1.4"><circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c-3.5 3.6-3.5 8.8 0 12.4M8 1.8c3.5 3.6 3.5 8.8 0 12.4"/></svg></div>
+        <h3>托管自己的域名</h3>
+        <p>域名始终在你手里。添加一条 MX 记录即可接入，任意名字都能作为别名收信。</p>
+        <div class="chips"><span class="chip">MX</span><span class="chip">整域 catch-all</span><span class="chip">随时撤回</span></div>
+      </div>
+      <div>
+        <div class="icon-box"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#f7f8f8" stroke-width="1.4"><rect x="3" y="7" width="10" height="7" rx="2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></div>
+        <h3>逐资源的访问策略</h3>
+        <p>每个邮箱、每个域名单独设置：仅自己、公开免费，或仅订阅用户可用。管理员随时调整。</p>
+        <div class="chips"><span class="chip">private</span><span class="chip">public</span><span class="chip">subscriber</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="domain">
+  <div class="wrap split">
+    <div>
+      <span class="kicker">02 — 域名接入</span>
+      <h2>不改 NS，不交出域名。<br>一条记录，十分钟。</h2>
+      <p class="sub">我们在自己的入口收信，再按收件地址投递到对应账户。你的 DNS 完全由你掌控，随时可以撤回。</p>
+      <div class="steps">
+        <div class="step"><n>01</n><div><b>添加域名，选择是否公开</b><span>自用，或公开给所有人免费使用，或只给订阅用户。</span></div></div>
+        <div class="step"><n>02</n><div><b>把 MX 指向收信入口</b><span>邮件开始到达我们的入口，其它 DNS 记录不受影响。</span></div></div>
+        <div class="step"><n>03</n><div><b>点「检查 MX」验证</b><span>验证通过后，任意名字@你的域名 都能收信并生成别名。</span></div></div>
+      </div>
+    </div>
+    <div class="code">
+      <div class="code-head"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>DNS 记录 · example.com</span></div>
+<pre><span class="c"># 收信入口（类型 MX，优先级 10；主机名以站内指引为准）</span>
+<span class="k">MX</span>   <span class="v">example.com</span>      <span class="k">10</span> <span class="v" id="mxHint">mx.&lt;收信入口&gt;</span>
+
+<span class="c"># 可选：允许以你的域名发信时通过 SPF</span>
+<span class="k">TXT</span>  <span class="v">example.com</span>      <span class="k">"v=spf1 include:&lt;收信入口&gt; ~all"</span></pre>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="access">
+  <div class="wrap">
+    <span class="kicker">03 — 访问策略</span>
+    <h2>谁能用这个邮箱、这个域名？</h2>
+    <p class="sub">每个资源一条策略。订阅专属的邮箱与域名不会出现在任何列表里，只能按地址查找——外部无法探测和收集。</p>
+    <div class="tiers" role="table">
+      <div class="tier" role="row"><span>策略</span><span>含义</span><span>谁可以使用</span></div>
+      <div class="tier" role="row"><span class="tag"><i></i>仅自己</span><p>只有托管者本人使用，其他人看不到它存在。</p><span class="who">owner</span></div>
+      <div class="tier" role="row"><span class="tag on"><i></i>公开免费</span><p>出现在所有用户的可选列表里，免费档也能直接使用。</p><span class="who">everyone</span></div>
+      <div class="tier" role="row"><span class="tag on"><i></i>仅订阅用户</span><p>不出现在列表。按地址查找时才校验，免费用户得到的提示与「不存在」完全相同。</p><span class="who">subscriber · admin</span></div>
+      <div class="tier" role="row"><span class="tag"><i></i>停用</span><p>管理员暂停一切使用，已生成的别名停止收信，可随时恢复。</p><span class="who">—</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="pricing">
+  <div class="wrap">
+    <span class="kicker">04 — 定价</span>
+    <h2>免费够用，订阅版解锁域名。</h2>
+    <p class="sub">美元计价，海外收款。到期后不自动扣款，再次购买时从当前有效期顺延，不损失剩余天数。</p>
+    <div class="price-grid" id="priceGrid"><div class="loading">正在加载定价…</div></div>
+  </div>
+</section>
+
+<section class="block" id="faq">
+  <div class="wrap">
+    <span class="kicker">05 — 常见问题</span>
+    <h2>你可能想问</h2>
+    <div class="faq">
+      <details><summary>绑定主邮箱需要授权或应用密码吗？</summary><p>不需要。只需在原邮箱里把收到的邮件自动转发到系统给出的统一转发地址，系统按收件地址自动归属到对应邮箱或别名。</p></details>
+      <details><summary>别名邮件会进原收件箱吗？</summary><p>会。别名只是在收件地址上加标签（加号别名）或使用你托管的域名，邮件仍然由我们收到后在「邮件查询」里聚合展示，并可通过 Webhook 推送。</p></details>
+      <details><summary>托管域名需要把 NS 改到你们这里吗？</summary><p>不需要。只添加一条 MX 记录即可，域名的其余解析完全由你掌控，随时可以把 MX 改回去。</p></details>
+      <details><summary>订阅到期后会自动扣款吗？</summary><p>不会。到期后权益回到免费版，已生成的别名按规则保留历史；再次购买时从「当前有效期」顺延。</p></details>
+      <details><summary>「仅订阅用户」的邮箱会被别人看到吗？</summary><p>不会。它们不出现在任何列表，只有知道地址并拥有订阅权限的用户才能查找并使用；对其他人来说与「不存在」无异。</p></details>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 <span data-site-name>中转邮局</span></span>
+    <span><a href="/docs">文档</a> · <a href="/login">登录</a> · <a href="/login?mode=register">注册</a></span>
+  </div>
+</footer>
+
+<script src="js/landing.js?v=20261207a"></script>
+</body>
+</html>

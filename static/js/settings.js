@@ -11,8 +11,136 @@ async function initSettingsPage() {
     document.getElementById('setAllowRegText').textContent = s.allow_registration ? '已开启' : '已关闭';
   } catch (err) { toast(err.message, 'error'); }
   loadAppConfig();          // 不 await,让统计/日志先出
+  loadWaffoAdmin();         // 支付设置(含远端状态查询,较慢,非阻塞)
+  loadAdminDomains();       // 托管域名管理
   await loadStats();
   await loadLogs(1);
+}
+
+/* ============================================================
+ * 支付设置(Waffo Pancake) —— 管理员
+ * ============================================================ */
+async function loadWaffoAdmin() {
+  const remote = document.getElementById('waffoRemote');
+  let d;
+  try { d = await api('/api/admin/waffo'); }
+  catch (err) {
+    if (remote) remote.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`;
+    return;
+  }
+  const c = d.config || {};
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+  set('wfMerchantId', c.merchant_id);
+  set('wfStoreId', c.store_id);
+  set('wfCurrency', c.currency);
+  const envEl = document.getElementById('wfEnv'); if (envEl) envEl.value = c.env || 'test';
+  const km = document.getElementById('wfKeyMasked'); if (km) km.textContent = c.private_key_set ? `已保存 ${c.private_key_masked || ''}` : '尚未保存';
+  const wk = document.getElementById('wfWhKeyState'); if (wk) wk.textContent = c.webhook_key_override ? '已覆盖' : '使用内置公钥';
+  const rb = document.getElementById('waffoReadyBadge');
+  if (rb) rb.innerHTML = d.ready ? '<span class="badge badge-success">凭据已就绪</span>' : '<span class="badge badge-warning">凭据未配置</span>';
+  const wu = document.getElementById('wfWebhookUrl'); if (wu) wu.textContent = d.webhook_url || '—';
+  const pids = d.product_ids || {};
+  if (remote) {
+    const r = d.remote || {};
+    const store = r.store || {};
+    const prods = (r.products || []).map(p => `<tr><td class="mono">${esc(p.id || '-')}</td><td>${esc(p.name || '-')}</td><td class="mono">${esc(p.billingPeriod || '-')}</td><td class="mono">${(p.prices || []).map(x => esc(x.amount) + ' ' + esc(x.currency)).join(' / ') || '-'}</td></tr>`).join('');
+    const hooks = (r.webhooks || []).map(h => `<tr><td class="mono">${esc(h.id || '-')}</td><td class="mono" style="word-break:break-all">${esc(h.url || '-')}</td><td>${esc(h.status || (h.enabled ? 'enabled' : 'disabled'))}</td><td>${esc(h.testMode ? 'test' : 'prod')}</td></tr>`).join('');
+    remote.innerHTML = r.error
+      ? `<div class="form-hint" style="color:var(--warning)">远端状态：${esc(r.error)}</div>`
+      : `<div class="form-hint" style="margin-bottom:8px">远端状态：商店 <b>${esc(store.name || c.store_id || '-')}</b> · ${esc(store.status || '')} ${store.isLive ? '· live' : ''} · 本地产品号 月付 <span class="mono">${esc(pids.month || '未同步')}</span> / 年付 <span class="mono">${esc(pids.year || '未同步')}</span></div>
+         <div class="grid-2" style="gap:16px">
+           <div><div class="cell-label" style="margin-bottom:6px">远端订阅产品</div><table class="table"><thead><tr><th>ID</th><th>名称</th><th>周期</th><th>价格</th></tr></thead><tbody>${prods || '<tr><td colspan="4" class="text-light">无</td></tr>'}</tbody></table></div>
+           <div><div class="cell-label" style="margin-bottom:6px">Webhooks</div><table class="table"><thead><tr><th>ID</th><th>URL</th><th>状态</th><th>模式</th></tr></thead><tbody>${hooks || '<tr><td colspan="4" class="text-light">无</td></tr>'}</tbody></table></div>
+         </div>`;
+  }
+  const ev = document.getElementById('waffoEvents');
+  if (ev) {
+    const list = d.recent_events || [];
+    ev.innerHTML = list.length ? `<table class="table"><thead><tr><th>时间</th><th>事件</th><th>订单</th><th>用户</th><th>结果</th></tr></thead><tbody>${list.map(e => `
+      <tr><td class="mono">${fmtTime(e.created_at)}</td><td class="mono" style="font-size:12px">${esc(e.event_type)}</td><td class="mono" style="font-size:12px">${esc(e.order_id || '-')}</td><td class="mono">${esc(e.user_id || '-')}</td><td>${esc(e.result || '-')}</td></tr>`).join('')}</tbody></table>` : '<div class="mail-empty">还没有收到过回调</div>';
+  }
+  const ob = document.getElementById('waffoOrders');
+  if (ob && typeof renderAdminOrders === 'function') renderAdminOrders(d.orders || []);
+}
+
+async function waffoSave() {
+  const btn = document.getElementById('btnWaffoSave');
+  const body = {
+    merchant_id: document.getElementById('wfMerchantId').value.trim(),
+    store_id: document.getElementById('wfStoreId').value.trim(),
+    env: document.getElementById('wfEnv').value,
+    currency: document.getElementById('wfCurrency').value.trim().toUpperCase(),
+  };
+  const pk = document.getElementById('wfPrivateKey').value.trim();
+  const wk = document.getElementById('wfWebhookKey').value.trim();
+  if (pk) body.private_key = pk;
+  if (wk) body.webhook_public_key = wk;
+  if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+  try {
+    await api('/api/admin/waffo', { method: 'PUT', body });
+    toast('支付设置已保存', 'success');
+    document.getElementById('wfPrivateKey').value = '';
+    loadWaffoAdmin();
+  } catch (err) { toast('保存失败: ' + err.message, 'error', 6000); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '保存支付设置'; } }
+}
+
+async function waffoSync() {
+  const btn = document.getElementById('btnWaffoSync');
+  if (btn) { btn.disabled = true; btn.textContent = '同步中...'; }
+  try {
+    const r = await api('/api/admin/waffo/sync', { method: 'POST' });
+    toast('同步完成: 产品 ' + JSON.stringify(r.products || {}) + ',Webhook ' + ((r.webhook && r.webhook.id) || 'ok'), 'success', 6000);
+    loadWaffoAdmin();
+  } catch (err) { toast('同步失败: ' + err.message, 'error', 8000); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '同步产品并注册 Webhook'; } }
+}
+
+const ADMIN_ORDER_STATUS = { created: ['待支付', 'badge-gray'], paid: ['已支付', 'badge-success'], expired: ['已过期', 'badge-gray'], refunded: ['已退款', 'badge-danger'], failed: ['失败', 'badge-danger'] };
+function renderAdminOrders(list) {
+  const box = document.getElementById('waffoOrders');
+  if (!box) return;
+  if (!list.length) { box.innerHTML = '<div class="mail-empty">还没有订单</div>'; return; }
+  box.innerHTML = `<table class="table"><thead><tr><th>订单号</th><th>用户</th><th>类型</th><th>金额</th><th>状态</th><th>创建</th><th>支付</th><th>有效期至</th><th>Waffo 订单</th></tr></thead><tbody>${list.map(o => {
+    const st = ADMIN_ORDER_STATUS[o.status] || [o.status || '-', 'badge-gray'];
+    return `<tr><td class="mono" style="font-size:12px">${esc(o.id)}</td><td>${esc(o.username || o.user_id || '-')}</td><td>${o.period === 'year' ? '年付' : '月付'}</td><td class="mono">${o.amount ? esc(o.amount) + ' ' + esc(o.currency || '') : '—'}</td><td><span class="badge ${st[1]}">${esc(st[0])}</span></td><td class="mono">${fmtTime(o.created_at)}</td><td class="mono">${o.paid_at ? fmtTime(o.paid_at) : '—'}</td><td class="mono">${o.expires_at ? fmtTime(o.expires_at) : '—'}</td><td class="mono" style="font-size:11px">${esc(o.waffo_order_id || '—')}</td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+
+/* ============================================================
+ * 托管域名管理 —— 管理员(启用 / 停用)
+ * ============================================================ */
+async function loadAdminDomains() {
+  const box = document.getElementById('adminDomains');
+  if (!box) return;
+  let d;
+  try { d = await api('/api/admin/domains'); }
+  catch (err) { box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`; return; }
+  const list = (d && d.list) || [];
+  if (!list.length) { box.innerHTML = '<div class="mail-empty">还没有用户托管域名</div>'; return; }
+  box.innerHTML = `<table class="table"><thead><tr><th>域名</th><th>用户</th><th>状态</th><th>访问策略</th><th>MX 验证</th><th>上次检查</th><th>添加时间</th><th>操作</th></tr></thead><tbody>${list.map(x => `
+    <tr>
+      <td class="mono">${esc(x.domain)}</td>
+      <td>${esc(x.username || '-')}</td>
+      <td id="adm-dom-status-${esc(x.id)}">${domainStatusBadge(x.status)}</td>
+      <td><span class="badge badge-gray">${esc(accessLabel(x.access))}</span></td>
+      <td class="mono">${x.mx_verified_at ? fmtTime(x.mx_verified_at) : '—'}</td>
+      <td class="mono">${x.last_checked_at ? fmtTime(x.last_checked_at) : '未检查'}</td>
+      <td class="mono">${fmtTime(x.created_at)}</td>
+      <td>
+        ${x.status === 'disabled'
+          ? `<button class="btn btn-sm" onclick="adminDomainStatus('${esc(x.id)}','active')">启用</button>`
+          : `<button class="btn btn-secondary btn-sm" onclick="adminDomainStatus('${esc(x.id)}','disabled')">停用</button>`}
+      </td>
+    </tr>`).join('')}</tbody></table>`;
+}
+
+async function adminDomainStatus(id, status) {
+  try {
+    await api('/api/admin/domains/' + id, { method: 'PUT', body: { status } });
+    toast('已' + (status === 'active' ? '启用' : '停用'), 'success');
+  } catch (err) { toast(err.message, 'error'); }
+  loadAdminDomains();
 }
 
 /* ============================================================

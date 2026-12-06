@@ -11,11 +11,13 @@
 //   DATA_DIR / STATIC_DIR  数据目录 / 静态资源目录,默认 ./data 与 ./static
 import worker from '../src/index';
 import { initDB, ensureSchema } from '../src/db';
-import { getAppConfig, saveAppConfig } from '../src/appconfig';
+import { getAppConfig, saveAppConfig, peekAppConfig } from '../src/appconfig';
 import { createEnv, loadServerConfig } from './runtime';
 import { startHttp } from './http';
 import { setDnsResolver, setSelfAddresses } from '../src/safeurl';
-import { lookup } from 'node:dns/promises';
+import { lookup, Resolver } from 'node:dns/promises';
+import { startSmtp } from './smtp';
+import { setMxResolver } from '../src/domains';
 import { networkInterfaces } from 'node:os';
 
 // 出站 URL 校验需要真实 DNS 解析(防 SSRF);把本机所有网卡地址与站点自身域名也列为「不可回调」
@@ -55,7 +57,8 @@ async function main(): Promise<void> {
     recv_domain: mail.recv_domain || cfg.seed.recv_domain,
     catchall_account_id: mail.catchall_account_id || cfg.seed.catchall_account_id,
   };
-  if (JSON.stringify(seedPatch) !== JSON.stringify(mail)) {
+  const current = { forward_address: mail.forward_address, recv_domain: mail.recv_domain, catchall_account_id: mail.catchall_account_id };
+  if (JSON.stringify(seedPatch) !== JSON.stringify(current)) {
     await saveAppConfig(env, { ...config, mail: { ...mail, ...seedPatch } });
   }
 
@@ -76,9 +79,29 @@ async function main(): Promise<void> {
   console.log(`[boot]   数据库     ${dbFile}${fresh ? '(全新)' : ''}`);
   console.log(`[boot]   收信入口   ${cfg.ingestSecret ? '已开启(HMAC)' : '未配置 INGEST_SECRET,已关闭'}`);
 
+  // 托管域名的 MX 校验:固定走公共 DNS,避免系统 resolver 因本地缓存 / 劫持给出错误结果
+  const mx = new Resolver();
+  mx.setServers(['1.1.1.1', '8.8.8.8', '1.0.0.1']);
+  setMxResolver((hostname) => mx.resolveMx(hostname));
+
+  // 内置 SMTP(仅入站):SMTP_PORT 为空则不启动
+  let smtp: ReturnType<typeof startSmtp> | null = null;
+  const smtpPort = parseInt(String(process.env.SMTP_PORT || ''), 10);
+  if (smtpPort > 0) {
+    smtp = startSmtp(env, {
+      port: smtpPort,
+      host: process.env.SMTP_HOST || '0.0.0.0',
+      hostname: peekAppConfig(env).mail.smtp_hostname || (process.env.SMTP_HOSTNAME || 'mx.' + new URL(cfg.baseUrl).hostname),
+      tlsCert: process.env.SMTP_TLS_CERT || undefined,
+      tlsKey: process.env.SMTP_TLS_KEY || undefined,
+    });
+    console.log(`[boot]   SMTP 收信  ${smtp.address}(仅入站,未登记地址一律 550)`);
+  }
+
   const shutdown = (signal: string) => {
     console.log(`[boot] 收到 ${signal},正在停止…`);
     clearInterval(timer);
+    smtp?.close().catch(() => { /* ignore */ });
     server.close(() => process.exit(0));
     // 兜底: 5 秒内没关完就直接退出,避免 systemd 等待超时强杀
     setTimeout(() => process.exit(0), 5000);

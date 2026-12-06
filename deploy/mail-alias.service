@@ -17,6 +17,10 @@ Restart=always
 RestartSec=3
 # 给 .env / data 目录的权限由 setup.sh 保证,这里不再切 root
 
+# SMTP 监听 25(<1024)只需要这一个能力;配合下面的 NoNewPrivileges 仍然安全
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
 # ---- 资源与安全加固 ----
 LimitNOFILE=65536
 MemoryMax=1G

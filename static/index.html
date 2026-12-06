@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="别名邮箱管理系统 - 多别名邮箱、邮件聚合查询、Webhook 卡片推送">
+<meta name="description" content="中转邮局 - 托管邮箱、托管域名、无限别名、邮件聚合查询、Webhook 卡片推送">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<title>别名邮箱管理系统</title>
-<link rel="stylesheet" href="css/style.css?v=20260905d">
+<title>中转邮局</title>
+<link rel="stylesheet" href="css/style.css?v=20261207a">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%234f46e5'/><text x='16' y='23' font-size='19' font-family='sans-serif' font-weight='bold' fill='white' text-anchor='middle'>A</text></svg>">
 </head>
 <body>
@@ -18,8 +18,8 @@
   <div class="login-card">
     <div class="brand">
       <div class="logo">A</div>
-      <h1>别名邮箱管理系统</h1>
-      <p>多别名邮箱 · 邮件聚合查询 · Webhook 卡片推送</p>
+      <h1 data-site-name>中转邮局</h1>
+      <p data-site-tagline>托管邮箱 · 托管域名 · 无限别名 · Webhook 推送</p>
     </div>
     <div id="loginError" class="login-error"></div>
     <div class="login-tabs">
@@ -48,6 +48,7 @@
       </div>
       <button type="submit" class="btn btn-block">注册</button>
     </form>
+    <div class="login-foot"><a href="/">← 返回首页</a></div>
   </div>
 </div>
 
@@ -59,8 +60,8 @@
     <div class="sidebar-brand">
       <span class="mark">A</span>
       <span>
-        <div class="name">别名邮箱</div>
-        <div class="slogan">Mail Alias System</div>
+        <div class="name" data-site-name>中转邮局</div>
+        <div class="slogan" data-site-tagline>Mail Relay</div>
       </span>
     </div>
     <nav class="sidebar-nav" id="appNav" aria-label="主导航"></nav>
@@ -71,6 +72,7 @@
           <div class="u-name" id="navUsername"></div>
           <div class="u-role" id="navRole"></div>
         </span>
+        <button class="icon-btn" title="深浅色切换" onclick="toggleTheme()" aria-label="深浅色切换" id="themeToggle"></button>
         <button class="icon-btn" title="登出" onclick="doLogout()" aria-label="登出">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         </button>
@@ -87,7 +89,9 @@
         <div class="t-title" id="topbarTitle">邮件查询</div>
         <div class="t-desc" id="topbarDesc">聚合查询所有生效别名邮箱的收件</div>
       </div>
-      <div class="t-actions" id="topbarActions"></div>
+      <div class="t-actions" id="topbarActions">
+        <button class="icon-btn sidebar-theme-toggle" onclick="toggleTheme()" aria-label="深浅色切换" title="深浅色切换" id="themeToggleTop"></button>
+      </div>
     </header>
     <main class="app-main" id="appMain"></main>
   </div>
@@ -103,12 +107,14 @@
 <div id="modalRoot"></div>
 
 <!-- JS: 核心 + 各页面模块 -->
-<script src="js/app.js?v=20260905d"></script>
-<script src="js/mail.js?v=20260905d"></script>
-<script src="js/account.js?v=20260905d"></script>
-<script src="js/webhook.js?v=20260905d"></script>
-<script src="js/docs.js?v=20260905d"></script>
-<script src="js/users.js?v=20260905d"></script>
-<script src="js/settings.js?v=20260905d"></script>
+<script src="js/app.js?v=20261207a"></script>
+<script src="js/mail.js?v=20261207a"></script>
+<script src="js/account.js?v=20261207a"></script>
+<script src="js/mailbox.js?v=20261207a"></script>
+<script src="js/pricing.js?v=20261207a"></script>
+<script src="js/webhook.js?v=20261207a"></script>
+<script src="js/docs.js?v=20261207a"></script>
+<script src="js/users.js?v=20261207a"></script>
+<script src="js/settings.js?v=20261207a"></script>
 </body>
 </html>

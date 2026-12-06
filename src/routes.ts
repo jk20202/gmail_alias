@@ -15,6 +15,8 @@ import {
 } from './appconfig';
 import { authorizeMailAccount, canReadEmail, RESOURCE_UNAVAILABLE_MSG } from './authz';
 import { checkOutboundUrl } from './safeurl';
+import * as waffo from './waffo';
+import * as domains from './domains';
 
 // 路由上下文
 export interface Ctx {
@@ -106,27 +108,36 @@ async function parseBody(req: Request): Promise<any> {
 }
 
 // ============ 页面 ============
-const SPA_PAGES = ['/mail', '/account', '/webhook', '/docs', '/users', '/settings', '/login'];
+const SPA_PAGES = ['/mail', '/account', '/mailbox', '/webhook', '/docs', '/users', '/settings', '/pricing', '/login'];
+
+// HTML 统一禁用缓存: 防止 CDN 边缘缓存旧版前端导致登录等功能失效;读完整 body 避免流式截断
+async function htmlNoCache(resp: Response): Promise<Response> {
+  const body = await resp.arrayBuffer();
+  const h = new Headers(resp.headers);
+  h.set('Cache-Control', 'no-cache, no-store, must-revalidate, proxy-no-cache');
+  h.set('Pragma', 'no-cache');
+  h.set('Surrogate-Control', 'no-store');
+  h.set('Content-Length', body.byteLength.toString());
+  return new Response(body, { status: resp.status, headers: h, statusText: resp.statusText });
+}
+
+// 根路径 = 产品落地页(独立页面,未登录访客入口;已登录由落地页脚本跳转到控制台)
+export async function landingPage(ctx: Ctx): Promise<Response> {
+  const resp = await ctx.env.ASSETS.fetch(new Request('http://localhost/landing.html', { method: 'GET' }));
+  return htmlNoCache(resp);
+}
 
 export async function indexPage(ctx: Ctx): Promise<Response> {
   // 走 [assets] 绑定,直接 fetch 静态资源
   const url = new URL(ctx.req.url);
   // 归一化: 去掉末尾斜杠,避免 /account/ 这类路径无法匹配
   const p = url.pathname.replace(/\/+$/, '') || '/';
-  // 根路径或任意 SPA 子路径(如 /mail /account /settings)都返回 index.html,
+  if (p === '/') return landingPage(ctx);
+  // 任意 SPA 子路径(如 /mail /account /settings)都返回 index.html,
   // 使各功能页拥有独立、可分享、可书签、刷新不 404 的 URL
-  const isSpa = p === '/' || p === '/index.html' || SPA_PAGES.includes(p);
-  if (isSpa) {
+  if (SPA_PAGES.includes(p)) {
     const resp = await ctx.env.ASSETS.fetch(new Request('http://localhost/', { method: 'GET' }));
-    // 读取完整body避免流式传输导致内容截断
-    const body = await resp.arrayBuffer();
-    // HTML 禁用缓存: 防止 CDN 边缘缓存旧版前端导致登录等功能失效
-    const h = new Headers(resp.headers);
-    h.set('Cache-Control', 'no-cache, no-store, must-revalidate, proxy-no-cache');
-    h.set('Pragma', 'no-cache');
-    h.set('Surrogate-Control', 'no-store');
-    h.set('Content-Length', body.byteLength.toString());
-    return new Response(body, { status: resp.status, headers: h, statusText: resp.statusText });
+    return htmlNoCache(resp);
   }
   // 其他静态文件交给 ASSETS
   return ctx.env.ASSETS.fetch(ctx.req);
@@ -846,7 +857,23 @@ export async function accountLookupMailbox(ctx: Ctx): Promise<Response> {
   if (!row) return fail(RESOURCE_UNAVAILABLE_MSG, 404);
   const d = await authorizeMailAccount(ctx.env, user.id, row.id);
   if (!d.ok) return fail(RESOURCE_UNAVAILABLE_MSG, 404);
-  return ok({ id: row.id, email: row.email, is_own: d.is_own, access: d.access });
+  // 查到的共享邮箱替用户保存:之后与自己的邮箱一起出现在可用列表(每次列出仍按 authz 复核)
+  if (!d.is_own) await db.saveMailAccountForUser(ctx.env, user.id, row.id);
+  const full = await db.getMailAccountRaw(ctx.env, user.id, row.id);
+  return ok({
+    id: row.id, email: row.email, is_own: d.is_own, access: d.access,
+    provider: full?.provider, supports_alias: full?.supports_alias === 1, alias_template: full?.alias_template || null,
+  });
+}
+
+// 取消保存一个共享邮箱(不影响邮箱本身)
+export async function accountUnsaveMailbox(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const id = ctx.url.pathname.split('/')[4];
+  const row = await ctx.env.DB.prepare('SELECT user_id FROM mail_accounts WHERE id = ?').bind(id).first<{ user_id: string }>();
+  if (!row) return fail(RESOURCE_UNAVAILABLE_MSG, 404);
+  if (row.user_id !== user.id) await db.unsaveMailAccountForUser(ctx.env, user.id, id);
+  return ok(null);
 }
 
 // ============ 别名 ============
@@ -1456,4 +1483,219 @@ export async function adminUpdateAppConfig(ctx: Ctx): Promise<Response> {
 // 未登录可读: 只出站首页定价 / 套餐对比要用的那部分(见 appconfig.publicAppConfig)
 export async function publicConfig(ctx: Ctx): Promise<Response> {
   return ok(publicAppConfig(await getAppConfig(ctx.env)));
+}
+
+// ============ v3 SaaS: 定价 / 订阅 / 账单 ============
+function pricingView(cfg: ReturnType<typeof peekAppConfig>) {
+  return { ...cfg.pricing };
+}
+
+// 定价页一次拉全:套餐现状 + 定价 + 支付是否可用 + 账单
+export async function billingOverview(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const cfg = peekAppConfig(ctx.env);
+  const [plan, wcfg, orders, limits] = await Promise.all([
+    planView(ctx, user.id), waffo.getWaffoConfig(ctx.env), db.listOrdersOfUser(ctx.env, user.id),
+    planLimitsFor(ctx.env, user.id),
+  ]);
+  const idsRow = await ctx.env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind('waffo_products')
+    .first<{ value: string }>();
+  let ids = { month: '', year: '' };
+  try { ids = { ...ids, ...JSON.parse(idsRow?.value || '{}') }; } catch { /* ignore */ }
+  return ok({
+    plan, pricing: pricingView(cfg), plan_limits: limits,
+    payment: {
+      ready: waffo.waffoReady(wcfg) && !!(ids.month || ids.year),
+      env: wcfg.env,
+    },
+    orders,
+  });
+}
+
+export async function billingOrders(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  return ok({ list: await db.listOrdersOfUser(ctx.env, user.id) });
+}
+
+// 创建结账会话:body.period = month | year
+export async function billingCheckout(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const period = ctx.body?.period;
+  if (!db.validBillingPeriod(period)) return fail('请选择月付或年付');
+  if (user.is_admin) return fail('管理员账号恒为订阅版,无需购买');
+  try {
+    const r = await waffo.createCheckout(ctx.env, user.id, period);
+    await db.addLog(ctx.env, user.id, user.username, '', 'billing_checkout', `发起${period === 'year' ? '年付' : '月付'}订阅,本地订单 ${r.orderId}`);
+    return ok(r);
+  } catch (e) {
+    return fail((e as Error).message || '创建支付订单失败');
+  }
+}
+
+// Waffo Webhook:原始 body 验签 → 幂等处理。验签失败 401;其余一律 200(避免平台反复重试压垮)
+export async function waffoWebhook(ctx: Ctx): Promise<Response> {
+  const raw = await ctx.req.arrayBuffer();
+  const wcfg = await waffo.getWaffoConfig(ctx.env);
+  const header = ctx.req.headers.get('x-waffo-signature');
+  let mode: 'test' | 'prod' = wcfg.env;
+  let ev: Record<string, any> = {};
+  try { ev = JSON.parse(new TextDecoder().decode(raw)); } catch { /* 非 JSON */ }
+  if (ev && (ev.mode === 'test' || ev.mode === 'prod')) mode = ev.mode;
+  const v = await waffo.verifyWebhookSignature(raw, header, mode, wcfg.webhook_public_key);
+  if (!v.ok) {
+    console.warn('[waffo] webhook rejected:', v.reason);
+    return Response.json({ code: 1, msg: 'invalid signature', data: null }, { status: 401 });
+  }
+  if (!ev || typeof ev !== 'object') return Response.json({ code: 1, msg: 'bad payload', data: null }, { status: 400 });
+  let result = 'error';
+  try { result = await waffo.handleWaffoEvent(ctx.env, ev); }
+  catch (e) { console.error('[waffo] handle event failed:', e); result = 'error: ' + (e as Error).message; }
+  return Response.json({ code: 0, msg: 'ok', data: { result } });
+}
+
+// ---- 管理员:支付设置 ----
+export async function adminWaffoGet(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const cfg = await waffo.getWaffoConfig(ctx.env);
+  const idsRow = await ctx.env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind('waffo_products')
+    .first<{ value: string }>();
+  let ids = { month: '', year: '' };
+  try { ids = { ...ids, ...JSON.parse(idsRow?.value || '{}') }; } catch { /* ignore */ }
+  const [remote, orders, events] = await Promise.all([
+    waffo.waffoRemoteStatus(ctx.env), db.adminListOrders(ctx.env),
+    ctx.env.DB.prepare('SELECT id, event_type, order_id, user_id, result, created_at FROM waffo_events ORDER BY created_at DESC LIMIT 50')
+      .all<{ id: string; event_type: string; order_id: string; user_id: string; result: string; created_at: string }>(),
+  ]);
+  return ok({
+    config: {
+      merchant_id: cfg.merchant_id, store_id: cfg.store_id, env: cfg.env, currency: cfg.currency,
+      private_key_set: !!cfg.private_key, private_key_masked: waffo.maskSecret(cfg.private_key),
+      webhook_key_override: !!cfg.webhook_public_key,
+    },
+    ready: waffo.waffoReady(cfg),
+    webhook_url: waffo.webhookUrl(ctx.env),
+    product_ids: ids,
+    events: waffo.WAFFO_EVENTS_ALL,
+    remote,
+    orders, recent_events: events.results || [],
+  });
+}
+
+export async function adminWaffoSave(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const b = ctx.body || {};
+  const cur = await waffo.getWaffoConfig(ctx.env);
+  const next: waffo.WaffoConfig = {
+    merchant_id: typeof b.merchant_id === 'string' ? b.merchant_id.trim() : cur.merchant_id,
+    store_id: typeof b.store_id === 'string' ? b.store_id.trim() : cur.store_id,
+    private_key: typeof b.private_key === 'string' && b.private_key.trim() ? b.private_key.trim().replace(/\\n/g, '\n') : cur.private_key,
+    env: b.env === 'test' || b.env === 'prod' ? b.env : cur.env,
+    currency: typeof b.currency === 'string' && b.currency.trim() ? b.currency.trim().toUpperCase() : cur.currency,
+    webhook_public_key: typeof b.webhook_public_key === 'string' ? b.webhook_public_key.trim() : cur.webhook_public_key,
+  };
+  if (next.currency.length !== 3) return fail('货币代码必须是 3 位 ISO 代码,如 USD');
+  if (next.merchant_id || next.store_id || next.private_key) {
+    if (!(next.merchant_id && next.store_id && next.private_key)) return fail('商户 ID、商店 ID、API 私钥必须同时填写(或同时留空)');
+  }
+  if (next.private_key) {
+    try {
+      const der = waffo.derForTest(next.private_key);
+      await crypto.subtle.importKey('pkcs8', der as ArrayBuffer, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+    } catch { return fail('API 私钥无法解析(应为 Waffo 后台给出的 PKCS#8 私钥)'); }
+  }
+  await waffo.saveWaffoConfig(ctx.env, next);
+  await db.addLog(ctx.env, admin.id, admin.username, '', 'waffo_config', '更新了支付设置');
+  return ok({ saved: true });
+}
+
+// 一键:按运营配置的定价创建 / 更新产品并发布,注册 Webhook
+export async function adminWaffoSync(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  try {
+    const products = await waffo.waffoSyncProducts(ctx.env);
+    const webhook = await waffo.waffoEnsureWebhook(ctx.env);
+    await db.addLog(ctx.env, admin.id, admin.username, '', 'waffo_sync', `同步产品 ${JSON.stringify(products)};webhook ${webhook.id}`);
+    return ok({ products, webhook });
+  } catch (e) {
+    console.error('[waffo] sync failed:', e);
+    return fail((e as Error).message || '同步失败');
+  }
+}
+
+export async function adminListAllOrders(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  return ok({ list: await db.adminListOrders(ctx.env) });
+}
+
+// ============ v3 SaaS: 托管域名 ============
+function domainListView(env: Env, rows: Array<db.DomainRow & { username?: string }>) {
+  return rows.map(r => domains.domainView(r, peekAppConfig(env).mail.smtp_hostname));
+}
+
+export async function accountListDomains(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const [rows, plan] = await Promise.all([db.listDomainsOfUser(ctx.env, user.id), planView(ctx, user.id)]);
+  return ok({
+    list: domainListView(ctx.env, rows),
+    max: plan.max_domains,
+    max_label: plan.plan_label,
+    enabled: domains.hostedDomainsOpen(ctx.env),
+    smtp_hostname: peekAppConfig(ctx.env).mail.smtp_hostname,
+  });
+}
+
+export async function accountAddDomain(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  let access: AccessPolicy | undefined;
+  try { access = parseAccessInput(ctx.body); } catch (e) { return fail((e as Error).message); }
+  const r = await domains.addDomain(ctx.env, user.id, String(ctx.body?.domain || ''), access);
+  if (r.err || !r.row) return fail(r.err || '添加失败', r.status || 400);
+  await db.addLog(ctx.env, user.id, user.username, r.row.domain, 'add_domain', `托管域名 ${r.row.domain}`);
+  const fresh = (await db.listDomainsOfUser(ctx.env, user.id)).find(d => d.id === r.row!.id)!;
+  return ok(domainListView(ctx.env, [fresh])[0]);
+}
+
+export async function accountCheckDomain(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const row = await db.getDomain(ctx.env, user.id, ctx.url.pathname.split('/')[4]);
+  if (!row) return fail('域名不存在', 404);
+  const fresh = await domains.refreshDomainStatus(ctx.env, row);
+  const check = await domains.checkDomainMx(ctx.env, fresh.domain);
+  return ok({ ...domains.domainView(fresh, peekAppConfig(ctx.env).mail.smtp_hostname), check });
+}
+
+export async function accountDomainAccess(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const id = ctx.url.pathname.split('/')[4];
+  let access: AccessPolicy;
+  try { access = parseAccessInput(ctx.body) ?? 'private'; } catch (e) { return fail((e as Error).message); }
+  const r = await domains.setDomainAccess(ctx.env, user.id, id, access);
+  if (r.err) return fail(r.err, r.status || 400);
+  return ok({ id, access });
+}
+
+export async function accountDeleteDomain(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const row = await db.getDomain(ctx.env, user.id, ctx.url.pathname.split('/')[4]);
+  if (!row) return fail('域名不存在', 404);
+  await db.deleteDomain(ctx.env, row.id);
+  await db.addLog(ctx.env, user.id, user.username, row.domain, 'delete_domain', `删除托管域名 ${row.domain}`);
+  return ok(null);
+}
+
+export async function adminListAllDomains(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const rows = await db.listAllDomains(ctx.env);
+  return ok({ list: domainListView(ctx.env, rows), smtp_hostname: peekAppConfig(ctx.env).mail.smtp_hostname });
+}
+
+export async function adminSetDomainStatus(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const id = ctx.url.pathname.split('/')[4];
+  const status = ctx.body?.status;
+  if (status !== 'active' && status !== 'disabled') return fail('status 只能是 active 或 disabled');
+  const ok2 = await domains.adminSetDomainStatus(ctx.env, id, status);
+  if (!ok2) return fail('域名不存在', 404);
+  await db.addLog(ctx.env, admin.id, admin.username, id, 'admin_domain_status', `域名 ${id} 状态设为 ${status}`);
+  return ok({ id, status });
 }

@@ -36,7 +36,7 @@ export const ALIAS_HISTORY_PAGE_SIZE = 10;
 //   users.plan / users.plan_expires_at : 用户套餐(free/pro),到期时间为空 = 不过期
 //   mail_accounts.access               : 三态访问策略 private / public / subscriber,
 //                                        is_public 沦为 access='public' 的兼容镜像
-const SCHEMA_VERSION = '10';
+const SCHEMA_VERSION = '11';
 
 export async function ensureSchema(env: Env): Promise<void> {
   try {
@@ -255,6 +255,52 @@ export async function ensureSchema(env: Env): Promise<void> {
       `UPDATE mail_accounts SET access = 'public' WHERE is_public = 1 AND access <> 'public'`
     ).run();
   } catch { /* ignore */ }
+
+  // ===== v11: 订单 / 支付回调去重 / 托管域名 / 已保存的共享邮箱 =====
+  for (const ddl of [
+    `CREATE TABLE IF NOT EXISTS orders (
+      id                TEXT PRIMARY KEY,
+      user_id           TEXT NOT NULL,
+      period            TEXT NOT NULL,             -- month | year
+      waffo_order_id    TEXT UNIQUE,
+      waffo_product_id  TEXT,
+      amount            TEXT,
+      currency          TEXT,
+      status            TEXT NOT NULL DEFAULT 'created',  -- created | paid | canceled | refunded | past_due
+      created_at        TEXT NOT NULL,
+      paid_at           TEXT,
+      expires_at        TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS waffo_events (
+      id          TEXT PRIMARY KEY,                -- 平台投递记录 id,用于幂等去重
+      event_type  TEXT,
+      order_id    TEXT,
+      user_id     TEXT,
+      result      TEXT,
+      created_at  TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS domains (
+      id               TEXT PRIMARY KEY,
+      user_id          TEXT NOT NULL,
+      domain           TEXT NOT NULL UNIQUE,
+      mail_account_id  TEXT NOT NULL,              -- 对应的 catch-all 邮箱(provider = 'domain')
+      status           TEXT NOT NULL DEFAULT 'pending',  -- pending(待 MX 生效) | active | disabled(管理员停用)
+      access           TEXT NOT NULL DEFAULT 'private',
+      mx_verified_at   TEXT,
+      last_checked_at  TEXT,
+      created_at       TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_domains_user ON domains(user_id)`,
+    `CREATE TABLE IF NOT EXISTS mail_account_saves (
+      user_id          TEXT NOT NULL,
+      mail_account_id  TEXT NOT NULL,
+      created_at       TEXT NOT NULL,
+      PRIMARY KEY(user_id, mail_account_id)
+    )`,
+  ]) {
+    try { await env.DB.prepare(ddl).run(); } catch { /* 已存在 */ }
+  }
 
   try {
     await env.KV.put('schema_version', SCHEMA_VERSION);
@@ -662,13 +708,20 @@ export async function listAvailableAccounts(env: Env, userId: string): Promise<A
     `SELECT ma.*, u.username AS owner_name, u.id AS owner_id
      FROM mail_accounts ma JOIN users u ON ma.user_id = u.id
      WHERE ma.user_id = ? OR ma.access = 'public' OR (ma.access IS NULL AND ma.is_public = 1)
+     OR ma.id IN (SELECT mail_account_id FROM mail_account_saves WHERE user_id = ?)
      ORDER BY ma.created_at`
-  ).bind(userId).all<MailAccountRow & { owner_name: string; owner_id: string }>();
-  return (results || []).map(r => ({
-    ...toSafeMailAccount(r),
-    owner: r.owner_name,
-    is_own: r.owner_id === userId,
-  }));
+  ).bind(userId, userId).all<MailAccountRow & { owner_name: string; owner_id: string }>();
+  // 「已保存」的共享邮箱再过一次 authz:策略已改回 private 的自动剔除,订阅过期的看不到 subscriber
+  const out: Array<SafeMailAccount & { owner: string; is_own: boolean }> = [];
+  for (const r of results || []) {
+    const shared = r.owner_id !== userId && r.access !== 'public' && !(r.access === null && r.is_public === 1);
+    if (shared) {
+      const d = await authorizeMailAccount(env, userId, r.id);
+      if (!d.ok) continue;
+    }
+    out.push({ ...toSafeMailAccount(r), owner: r.owner_name, is_own: r.owner_id === userId });
+  }
+  return out;
 }
 
 // 管理员:列出所有
@@ -1924,4 +1977,184 @@ export async function markEmailRead(env: Env, ids: string[]): Promise<number> {
     `UPDATE emails SET read = 1 WHERE id IN (${ids.map(() => '?').join(',')})`
   ).bind(...ids).run();
   return r.meta?.changes || 0;
+}
+
+// ============ v11: 订单 ============
+export type BillingPeriod = 'month' | 'year';
+
+// 创建一条待支付订单;支付平台回调到达后按 waffo_order_id 回填并置为 paid
+export async function createOrder(
+  env: Env, userId: string, period: BillingPeriod, productId: string, amount: string, currency: string,
+): Promise<{ id: string }> {
+  const id = 'o' + randomHex(6);
+  await env.DB.prepare(
+    `INSERT INTO orders(id, user_id, period, waffo_product_id, amount, currency, status, created_at)
+     VALUES(?,?,?,?,?,?,'created',?)`
+  ).bind(id, userId, period, productId, amount, currency, nowISO()).run();
+  return { id };
+}
+export function validBillingPeriod(v: unknown): v is BillingPeriod { return v === 'month' || v === 'year'; }
+
+export interface OrderRow {
+  id: string; user_id: string; period: BillingPeriod; waffo_order_id: string | null;
+  waffo_product_id: string | null; amount: string | null; currency: string | null;
+  status: string; created_at: string; paid_at: string | null; expires_at: string | null;
+}
+
+export async function listOrdersOfUser(env: Env, userId: string): Promise<OrderRow[]> {
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 100'
+  ).bind(userId).all<OrderRow>();
+  return results || [];
+}
+
+export async function adminListOrders(env: Env): Promise<Array<OrderRow & { username: string }>> {
+  const { results } = await env.DB.prepare(
+    `SELECT o.*, u.username FROM orders o JOIN users u ON u.id = o.user_id ORDER BY o.created_at DESC LIMIT 300`
+  ).all<OrderRow & { username: string }>();
+  return results || [];
+}
+
+// 按 Waffo 订单号找本地订单;找不到且给了 userId + period 时新建一条(回调先于本地落库的场景)
+export async function upsertOrderByWaffoId(
+  env: Env, waffoOrderId: string, patch: {
+    userId?: string; period?: BillingPeriod; productId?: string; amount?: string; currency?: string;
+    status?: string; paidAt?: string | null; expiresAt?: string | null;
+  },
+): Promise<OrderRow | null> {
+  const existing = await env.DB.prepare('SELECT * FROM orders WHERE waffo_order_id = ?')
+    .bind(waffoOrderId).first<OrderRow>();
+  if (!existing) {
+    if (!patch.userId || !patch.period) return null;
+    const id = 'o' + randomHex(6);
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO orders(id, user_id, period, waffo_order_id, waffo_product_id, amount, currency, status, created_at, paid_at, expires_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?)`
+    ).bind(id, patch.userId, patch.period, waffoOrderId, patch.productId || null, patch.amount || null,
+      patch.currency || null, patch.status || 'created', nowISO(), patch.paidAt || null, patch.expiresAt || null).run();
+    return env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<OrderRow>();
+  }
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  const put = (col: string, v: unknown) => { if (v !== undefined) { sets.push(`${col}=?`); vals.push(v); } };
+  put('status', patch.status); put('paid_at', patch.paidAt); put('expires_at', patch.expiresAt);
+  put('amount', patch.amount); put('currency', patch.currency); put('waffo_product_id', patch.productId);
+  if (patch.period && !existing.period) put('period', patch.period);
+  if (sets.length) {
+    vals.push(waffoOrderId);
+    await env.DB.prepare(`UPDATE orders SET ${sets.join(', ')} WHERE waffo_order_id = ?`).bind(...vals).run();
+  }
+  return env.DB.prepare('SELECT * FROM orders WHERE waffo_order_id = ?').bind(waffoOrderId).first<OrderRow>();
+}
+
+// ============ v11: 支付回调幂等 ============
+// 首次见到该投递返回 true;平台重试同一投递时返回 false(调用方直接 200 忽略)
+export async function claimWaffoEvent(env: Env, id: string, eventType: string, orderId: string, userId: string | null): Promise<boolean> {
+  const r = await env.DB.prepare(
+    'INSERT OR IGNORE INTO waffo_events(id, event_type, order_id, user_id, result, created_at) VALUES(?,?,?,?,?,?)'
+  ).bind(id, eventType, orderId, userId, 'pending', nowISO()).run();
+  const ch = (r.meta as { changes?: number | bigint } | undefined)?.changes ?? 0;
+  return Number(ch) > 0;
+}
+
+export async function finishWaffoEvent(env: Env, id: string, result: string): Promise<void> {
+  await env.DB.prepare('UPDATE waffo_events SET result = ? WHERE id = ?').bind(result, id).run();
+}
+
+export async function findWaffoUser(env: Env, waffoOrderId: string | null, buyerEmail: string | null): Promise<string | null> {
+  if (waffoOrderId) {
+    const o = await env.DB.prepare('SELECT user_id FROM orders WHERE waffo_order_id = ?')
+      .bind(waffoOrderId).first<{ user_id: string }>();
+    if (o) return o.user_id;
+  }
+  if (buyerEmail) {
+    // 邮箱兜底:只有当该邮箱恰好是**唯一**一个用户绑定的主邮箱时才敢认
+    const { results } = await env.DB.prepare(
+      'SELECT DISTINCT user_id FROM mail_accounts WHERE lower(email) = ? LIMIT 2'
+    ).bind(buyerEmail.toLowerCase()).all<{ user_id: string }>();
+    if (results && results.length === 1) return results[0].user_id;
+  }
+  return null;
+}
+
+// ============ v11: 托管域名 ============
+export interface DomainRow {
+  id: string; user_id: string; domain: string; mail_account_id: string;
+  status: 'pending' | 'active' | 'disabled'; access: string;
+  mx_verified_at: string | null; last_checked_at: string | null; created_at: string;
+}
+
+export async function countDomainsOfUser(env: Env, userId: string): Promise<number> {
+  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM domains WHERE user_id = ?').bind(userId).first<{ n: number }>();
+  return Number(r?.n || 0);
+}
+
+export async function getDomainByName(env: Env, domain: string): Promise<DomainRow | null> {
+  return env.DB.prepare('SELECT * FROM domains WHERE domain = ?').bind(domain.toLowerCase()).first<DomainRow>();
+}
+
+export async function getDomain(env: Env, userId: string, id: string): Promise<DomainRow | null> {
+  return env.DB.prepare('SELECT * FROM domains WHERE id = ? AND user_id = ?').bind(id, userId).first<DomainRow>();
+}
+
+export async function insertDomain(env: Env, userId: string, domain: string, mailAccountId: string, access: string): Promise<DomainRow> {
+  const id = 'd' + randomHex(5);
+  await env.DB.prepare(
+    `INSERT INTO domains(id, user_id, domain, mail_account_id, status, access, created_at) VALUES(?,?,?,?, 'pending', ?, ?)`
+  ).bind(id, userId, domain, mailAccountId, access, nowISO()).run();
+  return (await getDomainByName(env, domain))!;
+}
+
+export async function updateDomain(
+  env: Env, id: string, patch: { status?: string; access?: string; mxVerifiedAt?: string | null; checkedAt?: string },
+): Promise<void> {
+  const sets: string[] = []; const vals: unknown[] = [];
+  const put = (c: string, v: unknown) => { if (v !== undefined) { sets.push(`${c}=?`); vals.push(v); } };
+  put('status', patch.status); put('access', patch.access);
+  put('mx_verified_at', patch.mxVerifiedAt); put('last_checked_at', patch.checkedAt);
+  if (!sets.length) return;
+  vals.push(id);
+  await env.DB.prepare(`UPDATE domains SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+}
+
+export async function listDomainsOfUser(env: Env, userId: string): Promise<DomainRow[]> {
+  const { results } = await env.DB.prepare('SELECT * FROM domains WHERE user_id = ? ORDER BY created_at DESC')
+    .bind(userId).all<DomainRow>();
+  return results || [];
+}
+
+export async function listAllDomains(env: Env): Promise<Array<DomainRow & { username: string }>> {
+  const { results } = await env.DB.prepare(
+    `SELECT d.*, u.username FROM domains d JOIN users u ON u.id = d.user_id ORDER BY d.created_at DESC`
+  ).all<DomainRow & { username: string }>();
+  return results || [];
+}
+
+// 生效中的托管域名(pending / disabled 的不收信)
+export async function listActiveDomainNames(env: Env): Promise<string[]> {
+  const { results } = await env.DB.prepare("SELECT domain FROM domains WHERE status = 'active'").all<{ domain: string }>();
+  return (results || []).map(r => r.domain);
+}
+
+export async function deleteDomain(env: Env, id: string): Promise<void> {
+  const row = await env.DB.prepare('SELECT id FROM domains WHERE id = ?').bind(id).first<{ id: string }>();
+  if (!row) return;
+  await env.DB.prepare('DELETE FROM mail_account_saves WHERE mail_account_id IN (SELECT mail_account_id FROM domains WHERE id = ?)').bind(id).run();
+  await env.DB.prepare('DELETE FROM user_aliases WHERE mail_account_id IN (SELECT mail_account_id FROM domains WHERE id = ?)').bind(id).run();
+  await env.DB.prepare('DELETE FROM mail_accounts WHERE id IN (SELECT mail_account_id FROM domains WHERE id = ?)').bind(id).run();
+  await env.DB.prepare('DELETE FROM domains WHERE id = ?').bind(id).run();
+}
+
+// ============ v11: 已保存的共享邮箱 ============
+// 用户按地址查到的 public / subscriber 邮箱记在这里,之后与自己的邮箱一起出现在可用列表;
+// 每次列出后仍按 authz 重新校验(策略被改回 private 时自动失效,不会越权)。
+export async function saveMailAccountForUser(env: Env, userId: string, mailAccountId: string): Promise<void> {
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO mail_account_saves(user_id, mail_account_id, created_at) VALUES(?,?,?)'
+  ).bind(userId, mailAccountId, nowISO()).run();
+}
+
+export async function unsaveMailAccountForUser(env: Env, userId: string, mailAccountId: string): Promise<void> {
+  await env.DB.prepare('DELETE FROM mail_account_saves WHERE user_id = ? AND mail_account_id = ?')
+    .bind(userId, mailAccountId).run();
 }

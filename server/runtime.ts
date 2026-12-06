@@ -171,7 +171,8 @@ class NodeD1 {
   prepare(sql: string): BoundStatement {
     let stmt = this.stmtCache.get(sql);
     if (!stmt) {
-      stmt = this.db.prepare(sql);
+      try { stmt = this.db.prepare(sql); }
+      catch (e) { console.error('[db] prepare 失败:', (e as Error).message, '|', sql.slice(0, 300)); throw e; }
       if (this.stmtCache.size > 2000) this.stmtCache.clear();
       this.stmtCache.set(sql, stmt);
     }

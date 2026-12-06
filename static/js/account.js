@@ -47,12 +47,9 @@ function isUnsupportedAliasDomain(domain) {
 
 async function initAccountPage() {
   fillAccountInfo();
-  loadCatchallConfig();
   // 套餐视图(别名上限 / 不支持别名的域名清单 / 邮箱数上限) —— 用户可能直接打开账户页而没经过邮件页
   try { applyPlanView(await api('/api/account/aliases/limits')); } catch (e) { /* 非关键 */ }
-  await loadMyAccounts(true);
-  // 监听 OAuth 跳转授权成功后子窗口 postMessage
-  window.addEventListener('message', onOAuthMessage);
+  // v3: 邮箱列表在「托管邮箱」页(mailbox.js)加载;本页不再调用 loadMyAccounts
 }
 
 async function loadCatchallConfig() {
@@ -66,6 +63,7 @@ async function loadCatchallConfig() {
   }
 }
 
+// OAuth 子窗口 postMessage 的监听已在 app.js 全局注册一次(避免每次进页面重复绑定)
 function onOAuthMessage(e) {
   if (!e.data || typeof e.data !== 'object') return;
   if (e.data.type === 'oauth_bind_success') {
@@ -176,6 +174,7 @@ async function loadMyAccounts(silent) {
     if (newIds !== oldIds || !silent) {
       renderMyAccounts(State.mailAccounts, box);
     }
+    if (typeof renderMyMailboxQuota === 'function') renderMyMailboxQuota();
   } catch (err) {
     if (!silent) box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`;
   }
@@ -584,7 +583,7 @@ async function openEditAccount(id) {
   const domain = (acc.email.split('@')[1] || '').toLowerCase();
   const defaultTpl = acc.alias_template || '{local}+{label}@{domain}';
   const unsupported = isUnsupportedAliasDomain(domain);
-  const display = unifiedForward || 'alle@jkf.kdns.fr';
+  const display = unifiedForward || '(站长尚未配置统一转发地址)';
   showModal(`编辑邮箱 · ${esc(acc.email)}`, `
     <div class="form-group">
       <label class="form-label">统一转发地址</label>

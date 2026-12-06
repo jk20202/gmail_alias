@@ -1,0 +1,37 @@
+<div class="page-title">订阅与账单</div>
+<div class="page-desc">当前套餐、升级订阅与历史订单 · 价格以美元计价，支付完成后权益立即生效</div>
+
+<div id="upgradedBanner" class="upgraded-banner hidden">
+  <span class="upgraded-icon">✓</span>
+  <div><b>支付已完成</b><span class="text-light"> — 订阅状态通常在几秒内更新，若下方仍显示旧状态请稍后刷新。</span></div>
+</div>
+
+<div class="card-stack">
+  <div class="card">
+    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
+      <h3>当前套餐</h3>
+      <span id="billingPlanBadge"></span>
+    </div>
+    <div class="card-body">
+      <ul class="info-list" id="billingPlanRows"><li class="loading"><span class="spinner"></span> 加载中...</li></ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h3>升级到订阅版</h3>
+      <p class="form-hint" style="margin:4px 0 0">月付 <b id="priceMonthly">—</b> · 年付 <b id="priceYearly">—</b> · 一次付清，到期后按当时价格手动续费，不会自动扣款。</p>
+    </div>
+    <div class="card-body">
+      <div id="pricingPlans" class="price-grid"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+      <p class="form-hint" id="paymentNote" style="margin-top:14px"></p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3>历史订单</h3></div>
+    <div class="card-body">
+      <div id="billingOrders" class="table-wrap"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+</div>

@@ -30,7 +30,7 @@ export interface PlanLimits {
   alias_ttl_hours: number;          // 别名有效期(小时)
   alias_renewable: boolean;         // 是否允许手动续期
   max_mail_accounts: number;        // 可托管主邮箱数
-  max_domains: number;              // 可托管域名数
+  max_domains: number;              // 可托管域名数(此项 0 = 不可托管)
   max_webhooks: number;             // Webhook 订阅数
   use_subscriber_resources: boolean; // 能否使用「仅订阅用户」的邮箱/域名
   share_resources: boolean;         // 能否把自己的邮箱/域名公开给别人用
@@ -60,6 +60,8 @@ export interface AppConfig {
     recv_domain: string;            // 收信域名
     catchall_account_id: string;    // 归属失败时的兜底邮箱 id;留空 = 拒收并记入收信诊断
     raw_max_mb: number;             // 单封邮件原始内容上限(MiB)
+    smtp_hostname: string;          // 自建 SMTP 的主机名(托管域名的 MX 指向它),如 mx1.koola.cc.cd
+    hosted_domains_enabled: boolean;// 是否开放用户自助托管域名
   };
   alias: {
     unsupported_domains: string[];  // 不支持加号别名的邮箱域名(QQ/163 等),每行一个
@@ -75,8 +77,8 @@ export interface AppConfig {
 // 默认值 = 「管理员从未改过」时的行为。数值仅作初始占位,以管理员后台为准。
 export const DEFAULT_APP_CONFIG: AppConfig = {
   site: {
-    name: '别名邮箱',
-    tagline: '多别名邮箱 · 邮件聚合查询 · Webhook 推送',
+    name: '中转邮局',
+    tagline: '一个收件箱，管住所有别名 · 邮件聚合查询 · Webhook 实时推送',
     support_email: '',
   },
   pricing: {
@@ -120,6 +122,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     recv_domain: '',
     catchall_account_id: '',
     raw_max_mb: 25,
+    smtp_hostname: '',
+    hosted_domains_enabled: true,
   },
   alias: {
     unsupported_domains: [
@@ -154,7 +158,7 @@ const PLAN_FIELDS: Array<ConfigFieldSpec & { path: string }> = [
   { path: '.alias_ttl_hours', label: '别名有效期', type: 'number', min: 1, max: 8760, unit: '小时' },
   { path: '.alias_renewable', label: '允许手动续期', type: 'boolean' },
   { path: '.max_mail_accounts', label: '托管主邮箱', type: 'number', min: 0, max: 100000, unit: '个', help: '0 = 不限制' },
-  { path: '.max_domains', label: '托管域名', type: 'number', min: 0, max: 100000, unit: '个', help: '0 = 不限制' },
+  { path: '.max_domains', label: '托管域名', type: 'number', min: 0, max: 100000, unit: '个', help: '0 = 不可托管(留空即关闭该套餐的域名功能)' },
   { path: '.max_webhooks', label: 'Webhook 订阅', type: 'number', min: 0, max: 100000, unit: '个', help: '0 = 不限制' },
   { path: '.use_subscriber_resources', label: '使用「仅订阅用户」的邮箱与域名', type: 'boolean' },
   { path: '.share_resources', label: '可将自己的邮箱 / 域名公开给别人', type: 'boolean' },
@@ -182,6 +186,8 @@ export const CONFIG_FIELD_SPECS: ConfigFieldSpec[] = [
   { path: 'mail.recv_domain', label: '收信域名', type: 'string', maxLen: 200 },
   { path: 'mail.catchall_account_id', label: '兜底邮箱 ID', type: 'string', maxLen: 64, help: '归属失败的邮件交给它;留空 = 拒收并记入收信诊断(多租户建议留空)' },
   { path: 'mail.raw_max_mb', label: '单封邮件上限', type: 'number', min: 1, max: 100, unit: 'MiB' },
+  { path: 'mail.smtp_hostname', label: 'SMTP 主机名', type: 'string', maxLen: 200, help: '用户把托管域名的 MX 指向它(需有 A 记录到本服务器),留空 = 不开放自助托管域名' },
+  { path: 'mail.hosted_domains_enabled', label: '开放用户自助托管域名', type: 'boolean' },
   { path: 'alias.unsupported_domains', label: '不支持别名的邮箱域名', type: 'string_list', help: '每行一个,如 qq.com' },
   { path: 'alias.label_min_len', label: '别名标签最短长度', type: 'number', min: 1, max: 64, unit: '字符' },
   { path: 'alias.label_max_len', label: '别名标签最长长度', type: 'number', min: 1, max: 64, unit: '字符' },
@@ -282,6 +288,9 @@ export function applyConfigPatch(base: AppConfig, patch: unknown): { config: App
   if (out.mail.recv_domain && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(out.mail.recv_domain)) {
     return { error: '收信域名不是合法的域名' };
   }
+  if (out.mail.smtp_hostname && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(out.mail.smtp_hostname)) {
+    return { error: 'SMTP 主机名不是合法的域名' };
+  }
   return { config: out, changed };
 }
 
@@ -329,6 +338,10 @@ export function publicAppConfig(cfg: AppConfig) {
     pricing: clone(cfg.pricing),
     plans: clone(cfg.plans),
     resources: { allow_user_share: cfg.resources.allow_user_share },
+    mail: {
+      recv_domain: cfg.mail.recv_domain,
+      hosted_domains_enabled: !!cfg.mail.smtp_hostname && cfg.mail.hosted_domains_enabled,
+    },
   };
 }
 

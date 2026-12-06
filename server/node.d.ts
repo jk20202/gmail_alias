@@ -81,8 +81,53 @@ declare module '*.sql' {
 
 declare module 'node:dns/promises' {
   export function lookup(hostname: string, options: { all: true; verbatim: true }): Promise<Array<{ address: string; family: number }>>;
+  export class Resolver {
+    setServers(servers: string[]): void;
+    resolveMx(hostname: string): Promise<Array<{ exchange: string; priority: number }>>;
+  }
 }
 
 declare module 'node:os' {
   export function networkInterfaces(): Record<string, Array<{ address: string }> | undefined>;
+}
+
+// Buffer 的「值」由 workers-types 声明为 any;这里补上类型,供 server/smtp.ts 使用
+type Buffer = Uint8Array & {
+  subarray(start: number, end?: number): Buffer;
+  indexOf(byte: number, offset?: number): number;
+  toString(enc?: string): string;
+};
+
+declare module 'node:net' {
+  export class Socket {
+    remoteAddress?: string;
+    on(event: string, listener: (...args: any[]) => void): this;
+    removeAllListeners(event: string): this;
+    write(data: Uint8Array | string, cb?: () => void): boolean;
+    end(data?: Uint8Array | string): void;
+    destroy(): void;
+    setNoDelay(flag: boolean): this;
+  }
+  export interface Server {
+    listen(port: number, host: string): void;
+    close(cb?: (err?: Error) => void): void;
+    on(event: string, listener: (...args: any[]) => void): this;
+  }
+  export function createServer(handler: (socket: Socket) => void): Server;
+}
+
+declare module 'node:tls' {
+  export interface SecureContext {}
+  export interface TLSocketOptions { isServer: boolean; secureContext: SecureContext }
+  export class TLSocket {
+    constructor(socket: import('node:net').Socket, options: TLSocketOptions);
+    remoteAddress?: string;
+    on(event: string, listener: (...args: any[]) => void): this;
+    removeAllListeners(event: string): this;
+    write(data: Uint8Array | string, cb?: () => void): boolean;
+    end(data?: Uint8Array | string): void;
+    destroy(): void;
+    setNoDelay(flag: boolean): this;
+  }
+  export function createSecureContext(options: { cert: Uint8Array; key: Uint8Array }): SecureContext;
 }

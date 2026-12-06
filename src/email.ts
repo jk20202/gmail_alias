@@ -118,7 +118,7 @@ interface Resolved {
 // 归属判定:别名 > 主邮箱 > 专属转发地址 > CATCHALL
 // 全程只发 3 条 SQL(批量 IN 查询),避免逐候选查询拖长收信耗时。
 // 导出供离线测试(tmp/verify_resolve_owner.js)。
-export async function resolveOwner(env: Env, candidates: string[], envelopeTo: string): Promise<Resolved | null> {
+export async function resolveOwner(env: Env, candidates: string[], envelopeTo: string, opts: { allowCatchAll?: boolean } = {}): Promise<Resolved | null> {
   // 1) 批量匹配别名
   //
   // ⚠ 判据必须是 status <> 'archived',不能是 status = 'active'!
@@ -150,6 +150,22 @@ export async function resolveOwner(env: Env, candidates: string[], envelopeTo: s
       if (hit) return { accountId: hit.id, aliasId: null };
     }
   }
+  // 2.5) 托管域名整域兜底(v3): 地址的域名是某个**生效中**的托管域名 → 交给该域名的 catch-all 邮箱。
+  //      别名(step 1)优先级更高,所以别人在这个域名上创建的别名不会被域名主人截走。
+  if (candidates.length) {
+    const domains = Array.from(new Set(candidates.map(c => (c.split('@')[1] || '').toLowerCase()).filter(Boolean)));
+    if (domains.length) {
+      const ph = domains.map(() => '?').join(',');
+      const { results } = await env.DB.prepare(
+        `SELECT mail_account_id AS id, domain FROM domains WHERE status = 'active' AND domain IN (${ph})`
+      ).bind(...domains).all<{ id: string; domain: string }>();
+      for (const cand of candidates) {
+        const dom = (cand.split('@')[1] || '').toLowerCase();
+        const hit = (results || []).find(r => r.domain === dom);
+        if (hit) return { accountId: hit.id, aliasId: null };
+      }
+    }
+  }
   // 3) 兜底: 信封收件人 = 该邮箱的**专属**转发地址
   //
   // ⚠ 必须先排除「统一转发地址」(UNIFIED_FORWARD_ADDRESS,如 alle@jkf.kdns.fr):
@@ -167,7 +183,9 @@ export async function resolveOwner(env: Env, candidates: string[], envelopeTo: s
   }
   // 4) 最终兜底: 若配置了 CATCHALL_ACCOUNT_ID,所有归属失败的邮件都交给它。
   // 这是「单人/单域/所有邮箱统一转发到一个固定地址」场景下的最简单模型。
-  const catchAll = (env.CATCHALL_ACCOUNT_ID || '').trim();
+  // SMTP 入口(RCPT 阶段)调用时不走兜底:兜底邮箱是给「转发到统一地址」的链路用的,
+  // 对直接投递到本站的陌生域名地址一律拒收,避免被当成开放中继。
+  const catchAll = opts.allowCatchAll === false ? '' : (env.CATCHALL_ACCOUNT_ID || '').trim();
   if (catchAll) {
     const row = await env.DB.prepare('SELECT id FROM mail_accounts WHERE id = ?')
       .bind(catchAll).first<{ id: string }>();
@@ -215,6 +233,8 @@ export async function emailHandler(
   message: ForwardableEmailMessage,
   env: Env,
   _ctx: ExecutionContext,
+  // v3: 投递方(SMTP)已在 RCPT 阶段按信封地址定好归属时直接指定,不再按头部候选地址重新判定
+  ownerOverride?: { accountId: string; aliasId: string | null },
 ): Promise<string | null> {
   try {
     if (!message || message.rawSize <= 0) {
@@ -229,7 +249,7 @@ export async function emailHandler(
     }
 
     const candidates = collectCandidates(message.headers);
-    const owner = await resolveOwner(env, candidates, message.to || '');
+    const owner = ownerOverride || await resolveOwner(env, candidates, message.to || '');
     if (!owner) {
       // 没有任何已登记邮箱/别名与之对应:拒收,避免垃圾邮件入库。
       // 但先记一行诊断 —— 用户排查「自动转发是否生效」时全靠它:

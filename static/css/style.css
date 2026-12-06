@@ -809,3 +809,114 @@ pre.code .num { color: #fcd34d; }
   .apikey-actions { justify-content: flex-end; }
   .apikey-actions .btn { flex: 1; }
 }
+
+/* ================================================================
+ * v3 新增组件: 托管邮箱页 / 订阅页
+ * ================================================================ */
+.login-foot { margin-top: 18px; text-align: center; font-size: 12.5px; }
+.login-foot a { color: var(--text-light); }
+.login-foot a:hover { color: var(--primary); }
+.lookup-ok { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-hover); }
+.locked-box { padding: 12px 12px 12px 14px; border-radius: var(--radius-sm); background: var(--bg-hover); border: 1px dashed var(--border-strong); font-size: 13px; color: var(--text-light); line-height: 1.6; margin-bottom: 14px; }
+.locked-box b { color: var(--text); font-weight: 600; display: block; margin-bottom: 2px; }
+.locked-box a { font-weight: 600; }
+.dns-guide { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-hover); margin-bottom: 14px; }
+.dns-guide-title { font-size: 12.5px; font-weight: 600; margin-bottom: 8px; }
+.dns-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 8px; background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; }
+.dns-type { font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: var(--primary-light); color: var(--primary); }
+.dns-arrow { color: var(--text-lighter); }
+.dns-prio { font-size: 12px; color: var(--text-light); margin-left: auto; }
+.dns-guide .form-hint { margin-top: 8px; }
+
+/* 订阅与账单 */
+.upgraded-banner { display: flex; align-items: center; gap: 10px; padding: 12px 14px; margin-bottom: 16px; border-radius: var(--radius-sm); background: var(--success-light); color: var(--success); font-size: 13.5px; }
+.upgraded-icon { width: 22px; height: 22px; border-radius: 50%; background: var(--success); color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: 0 0 22px; }
+.price-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.price-card { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 26px 24px; background: var(--card-bg); display: flex; flex-direction: column; }
+.price-card.pro { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary-light), var(--shadow-md); }
+.price-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.price-name { font-weight: 650; font-size: 15px; margin-right: auto; }
+.price-save { font-family: var(--mono); font-size: 11.5px; color: var(--primary); border: 1px solid var(--primary-light); padding: 2px 8px; border-radius: 999px; background: var(--primary-light); }
+.price-amt { margin: 18px 0 4px; font-size: 40px; font-weight: 700; letter-spacing: -.03em; line-height: 1; }
+.price-amt small { font-size: 14px; font-weight: 400; color: var(--text-light); letter-spacing: 0; margin-left: 6px; }
+.price-alt { font-size: 13px; color: var(--text-light); min-height: 20px; }
+.price-feats { list-style: none; margin: 20px 0 18px; display: grid; gap: 9px; }
+.price-feats li { display: grid; grid-template-columns: 16px 1fr; gap: 8px; font-size: 13.5px; color: var(--text-light); }
+.price-feats li svg { margin-top: 5px; color: var(--primary); }
+.price-extra { font-size: 13px; color: var(--text-light); padding: 8px 10px; border-radius: 6px; background: var(--bg-hover); margin-bottom: 18px; }
+.price-buy { display: grid; gap: 8px; margin-top: auto; }
+.price-foot { margin-top: auto; text-align: center; padding-top: 10px; }
+.price-spec { margin-top: 10px; font-size: 12px; color: var(--text-lighter); text-align: center; }
+.cell-label { font-size: 12px; color: var(--text-light); font-weight: 600; }
+@media (max-width: 900px) { .price-grid { grid-template-columns: 1fr; } }
+
+/* ================================================================
+ * 深色主题: html[data-theme="dark"](控制台,选择持久化在 localStorage)
+ * 只覆盖变量 + 少量写死的浅色背景;布局不动
+ * ================================================================ */
+html[data-theme="dark"] {
+  --primary: #7c7cf0;
+  --primary-hover: #8f8ff3;
+  --primary-light: rgba(124,124,240,.16);
+  --primary-dark: #a5a5f5;
+  --success-light: rgba(22,163,74,.18);
+  --danger-light: rgba(220,38,38,.18);
+  --warning-light: rgba(217,119,6,.18);
+  --info-light: rgba(8,145,178,.18);
+  --bg: #0e0f12;
+  --bg-hover: #1e1f25;
+  --card-bg: #16171c;
+  --border: rgba(255,255,255,.08);
+  --border-strong: rgba(255,255,255,.16);
+  --text: #f3f4f6;
+  --text-light: #a0a6b1;
+  --text-lighter: #6f7682;
+  --shadow-sm: 0 1px 2px rgba(0,0,0,.4);
+  --shadow: 0 1px 3px rgba(0,0,0,.4);
+  --shadow-md: 0 4px 12px rgba(0,0,0,.45);
+  --shadow-lg: 0 12px 32px rgba(0,0,0,.55);
+}
+html[data-theme="dark"] .btn-secondary,
+html[data-theme="dark"] .btn-outline,
+html[data-theme="dark"] .icon-btn,
+html[data-theme="dark"] .dice-btn,
+html[data-theme="dark"] .form-control,
+html[data-theme="dark"] .sidebar,
+html[data-theme="dark"] .modal,
+html[data-theme="dark"] .stat-card,
+html[data-theme="dark"] .alias-card,
+html[data-theme="dark"] .collapse-panel,
+html[data-theme="dark"] .mail-item,
+html[data-theme="dark"] .alias-row,
+html[data-theme="dark"] .bind-option { background: var(--card-bg); }
+html[data-theme="dark"] .btn-secondary:hover,
+html[data-theme="dark"] .btn-outline:hover { background: var(--bg-hover); }
+html[data-theme="dark"] .topbar { background: rgba(22,23,28,.88); }
+html[data-theme="dark"] .nav-item.active .tag { background: var(--card-bg); }
+html[data-theme="dark"] .badge-gray,
+html[data-theme="dark"] .tab-bar .tab { background: var(--bg-hover); color: var(--text-light); }
+html[data-theme="dark"] .table th,
+html[data-theme="dark"] .table tr:hover td,
+html[data-theme="dark"] .mail-head:hover,
+html[data-theme="dark"] .collapse-head,
+html[data-theme="dark"] .apikey-box,
+html[data-theme="dark"] .apikey-row,
+html[data-theme="dark"] .endpoint,
+html[data-theme="dark"] .mail-body .body-text,
+html[data-theme="dark"] .mail-detail-body,
+html[data-theme="dark"] .dns-row,
+html[data-theme="dark"] .lookup-ok,
+html[data-theme="dark"] .price-extra,
+html[data-theme="dark"] .dns-guide,
+html[data-theme="dark"] .locked-box { background: var(--bg-hover); }
+html[data-theme="dark"] .alias-card.is-expired { background: var(--bg-hover); }
+html[data-theme="dark"] .mail-sidebar { background: #121317; }
+html[data-theme="dark"] .bind-option-recommended { background: color-mix(in srgb, var(--primary) 14%, var(--card-bg)); }
+html[data-theme="dark"] .bind-option-recommended:hover { background: color-mix(in srgb, var(--primary) 20%, var(--card-bg)); }
+html[data-theme="dark"] .switch .track { background: rgba(255,255,255,.14); }
+html[data-theme="dark"] .login-card { background: var(--card-bg); color: var(--text); }
+html[data-theme="dark"] .login-tabs button.active { color: var(--primary); }
+html[data-theme="dark"] pre.code { background: #0b0c0f !important; }
+html[data-theme="dark"] .toast { background: #26272e; }
+html[data-theme="dark"] input::placeholder, html[data-theme="dark"] textarea::placeholder { color: var(--text-lighter); }
+html[data-theme="dark"] .mail-empty { color: var(--text-light); }

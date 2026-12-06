@@ -26,7 +26,7 @@
     <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
       <div>
         <h3>运营配置</h3>
-        <p class="form-hint" style="margin:4px 0 0">定价、套餐权益、资源策略、收信、Webhook、别名规则 —— 保存后立即生效,无需改代码或重新部署。数量类填 <b>0 = 不限制</b>。</p>
+        <p class="form-hint" style="margin:4px 0 0">定价、套餐权益、资源策略、收信、Webhook、别名规则 —— 保存后立即生效,无需改代码或重新部署。数量类填 <b>0 = 不限制</b>（仅「托管域名数」例外:0 = 不可托管）。</p>
       </div>
       <div style="display:flex; gap:8px; align-items:center">
         <span class="form-hint" id="appConfigMeta"></span>
@@ -36,6 +36,63 @@
     </div>
     <div class="card-body">
       <div id="appConfigBox"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <div class="card">
+    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
+      <div>
+        <h3>支付设置（Waffo Pancake）</h3>
+        <p class="form-hint" style="margin:4px 0 0">填入商户凭据后点「同步产品并注册 Webhook」：系统按运营配置里的定价自动创建 / 更新订阅产品并注册回调。凭据保存在服务端，私钥只回显掩码。</p>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center">
+        <span id="waffoReadyBadge"></span>
+        <button class="btn btn-secondary btn-sm" id="btnWaffoSync" onclick="waffoSync()">同步产品并注册 Webhook</button>
+        <button class="btn btn-sm" id="btnWaffoSave" onclick="waffoSave()">保存支付设置</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="grid-2" id="waffoForm">
+        <div class="form-group"><label class="form-label">Merchant ID</label><input type="text" id="wfMerchantId" class="form-control mono" placeholder="MER_..." autocomplete="off"></div>
+        <div class="form-group"><label class="form-label">Store ID</label><input type="text" id="wfStoreId" class="form-control mono" placeholder="STO_..." autocomplete="off"></div>
+        <div class="form-group">
+          <label class="form-label">环境</label>
+          <select id="wfEnv" class="form-control" style="width:auto; min-width:160px"><option value="test">test（测试，不真实扣款）</option><option value="prod">prod（正式）</option></select>
+        </div>
+        <div class="form-group"><label class="form-label">货币</label><input type="text" id="wfCurrency" class="form-control mono" placeholder="USD" maxlength="3" style="width:120px"></div>
+        <div class="form-group">
+          <label class="form-label">API 私钥（PKCS#8）<span class="form-hint" id="wfKeyMasked" style="margin-left:8px"></span></label>
+          <textarea id="wfPrivateKey" class="form-control" rows="3" style="font-family:var(--mono, monospace); font-size:12px" placeholder="-----BEGIN PRIVATE KEY----- ... 留空保持不变" autocomplete="off"></textarea>
+          <div class="form-hint">保存时才会上传；已保存的私钥不会回显原文。</div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Webhook 公钥覆盖 <span class="form-hint" style="margin-left:8px" id="wfWhKeyState"></span></label>
+          <textarea id="wfWebhookKey" class="form-control" rows="3" style="font-family:var(--mono, monospace); font-size:12px" placeholder="可选：平台给出的 Webhook 验签公钥(base64)，留空使用内置公钥" autocomplete="off"></textarea>
+        </div>
+      </div>
+      <div class="row-between" style="margin-top:6px">
+        <div class="form-hint">Webhook 地址：<span class="mono" id="wfWebhookUrl">—</span></div>
+        <button class="btn btn-secondary btn-xs" id="wfCopyUrl" onclick="copyText(document.getElementById('wfWebhookUrl').textContent)">复制</button>
+      </div>
+      <div id="waffoRemote" style="margin-top:14px"></div>
+      <h4 style="font-size:13px; color:var(--text-light); margin:16px 0 8px">最近回调</h4>
+      <div id="waffoEvents" class="table-wrap"><div class="loading"><span class="spinner"></span></div></div>
+      <h4 style="font-size:13px; color:var(--text-light); margin:16px 0 8px">全部订单</h4>
+      <div id="waffoOrders" class="table-wrap"><div class="loading"><span class="spinner"></span></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <div class="card">
+    <div class="card-header">
+      <h3>托管域名管理</h3>
+      <p class="form-hint" style="margin:4px 0 0">用户自助托管的域名。<b>pending</b> = 尚未验证 MX；<b>active</b> = 整域收信中；<b>disabled</b> = 管理员停用（停止收信，可恢复）。收信主机名在「运营配置 → 收信 → SMTP 主机名」里设置。</p>
+    </div>
+    <div class="card-body">
+      <div id="adminDomains" class="table-wrap"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
     </div>
   </div>
 </div>

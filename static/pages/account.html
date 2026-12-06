@@ -1,5 +1,5 @@
 <div class="page-title">我的账户</div>
-<div class="page-desc">管理个人信息、API Key、邮箱绑定与登录密码</div>
+<div class="page-desc">管理个人信息、API Key、当前套餐与登录密码 · 邮箱与域名请在「托管邮箱」页管理</div>
 
 <div class="card-stack">
   <!--
@@ -8,6 +8,7 @@
       - 顺序: 用户名 / 角色 / 创建时间 / 上次登录时间 / 修改密码(按钮行)
       - 不再把「修改密码」分散到 card-header 和 API 操作格两处
       - API Key 独立一块,不再与基本信息混在一起
+      - v3: 「邮箱绑定」卡已迁到「托管邮箱」页(mailbox.html),本页只留基本信息
   -->
   <div class="card account-card">
     <div class="card-header"><h3>基本信息</h3></div>
@@ -66,27 +67,4 @@
     </div>
   </div>
 
-  <div class="card account-card">
-    <div class="card-header"><h3>邮箱绑定</h3></div>
-    <div class="card-body">
-      <p class="form-hint" style="margin-bottom:12px">
-        只需填写<b>主邮箱地址</b>即可添加，<b>无需 OAuth 授权、无需应用密码</b>。
-        所有邮箱统一把收到的邮件<b>自动转发到 <span class="mono" id="unifiedForwardAddr">加载中...</span></b>，即可在这里统一收信。
-        系统会根据收件地址自动归属到对应邮箱或别名。
-        添加时可设置是否<b>支持别名</b>（默认关闭，关闭时该邮箱只能直接选中收信）以及是否<b>公开共享</b>。
-      </p>
-      <div class="bind-actions" style="display:flex; gap:10px; margin-bottom:16px; flex-wrap:wrap">
-        <button class="btn btn-primary" onclick="openBindModal()">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
-          添加邮箱
-        </button>
-        <button class="btn btn-outline" onclick="openForwardDiagnose()">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-          收信诊断
-        </button>
-      </div>
-      <h4 style="font-size:13px; color:var(--text-light); margin-bottom:8px">已绑定的邮箱</h4>
-      <div id="myAccounts"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
-    </div>
-  </div>
 </div>

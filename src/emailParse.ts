@@ -116,7 +116,10 @@ export function extractPlainText(raw: ArrayBuffer, maxChars = 4000): ParseResult
     // 找 Content-Type
     const ctMatch = headers.match(/^content-type\s*:\s*(.*)$/im);
     const ct = ctMatch ? ctMatch[1].trim() : '';
-    const { mime, params } = parseContentType(ct);
+    const parsedCt = parseContentType(ct);
+    // RFC 5322: 没有 Content-Type 头的邮件默认就是 text/plain(US-ASCII)。
+    // SMTP 直投的简易发件方经常不带这个头,不能因此把正文当成「无」。
+    const { mime, params } = ctMatch ? parsedCt : { ...parsedCt, mime: 'text/plain' };
     // multipart: 按 boundary 切分再递归
     // boundaryOf 返回 undefined 时(损坏的 Content-Type)直接走单 part 路径,避免上层崩
     const bnd = boundaryOf({params});
