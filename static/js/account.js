@@ -291,7 +291,19 @@ async function deleteAccount(id, email) {
  * 把收到的邮件转发到系统为该邮箱分配的【专属转发地址】,系统即可统一收信。
  * 因此完全不需要 OAuth 授权、也不需要应用密码,不存在授权失败或被审查的问题。
  */
+// 入口:让用户选择「直连托管」(Google/Microsoft 授权 或 IMAP 应用密码)还是「邮件转发」
 function openBindModal() {
+  showModal('添加邮箱 · 选择托管方式', `
+    <p class="form-hint" style="margin:0 0 14px">直连托管会在服务端定时连接你的邮箱收取新邮件，无需在邮箱里设置转发；转发方式则需要你在原邮箱里配置自动转发。</p>
+    <div class="bind-choice-grid">
+      <button class="btn btn-primary" onclick="openGoogleBindForm()">Google / Gmail 授权绑定</button>
+      <button class="btn btn-primary" onclick="startMsDeviceFlow()">Microsoft / Outlook 设备码授权</button>
+      <button class="btn btn-secondary" onclick="openImapForm()">IMAP 应用密码直连（Gmail / Outlook / QQ / 163）</button>
+      <button class="btn btn-secondary" onclick="openForwardBindModal()">邮件转发方式（无需授权）</button>
+    </div>`, '<button class="btn btn-secondary" onclick="closeModal()">取消</button>');
+}
+
+function openForwardBindModal() {
   const fwd = unifiedForward || 'alle@你的域名';
   const body = `
     <p class="form-hint" style="margin:0 0 12px">

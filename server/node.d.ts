@@ -102,6 +102,8 @@ declare module 'node:net' {
   export class Socket {
     remoteAddress?: string;
     on(event: string, listener: (...args: any[]) => void): this;
+    once(event: string, listener: (...args: any[]) => void): this;
+    removeListener(event: string, listener: (...args: any[]) => void): this;
     removeAllListeners(event?: string): this;
     write(data: Uint8Array | string, cb?: () => void): boolean;
     end(data?: Uint8Array | string): void;
@@ -114,16 +116,20 @@ declare module 'node:net' {
     on(event: string, listener: (...args: any[]) => void): this;
   }
   export function createServer(handler: (socket: Socket) => void): Server;
+  export function connect(options: { host: string; port: number }): Socket;
 }
 
 declare module 'node:tls' {
   export interface SecureContext {}
   export interface TLSSocketOptions { isServer: boolean; secureContext: SecureContext }
+  export interface TLSConnectOptions { host: string; port: number; servername?: string }
   // Node 真实类名是 TLSSocket(TLS-S-ocket),不是 TLSocket
   export class TLSSocket {
     constructor(socket: import('node:net').Socket, options: TLSSocketOptions);
     remoteAddress?: string;
     on(event: string, listener: (...args: any[]) => void): this;
+    once(event: string, listener: (...args: any[]) => void): this;
+    removeListener(event: string, listener: (...args: any[]) => void): this;
     removeAllListeners(event: string): this;
     write(data: Uint8Array | string, cb?: () => void): boolean;
     end(data?: Uint8Array | string): void;
@@ -131,4 +137,5 @@ declare module 'node:tls' {
     setNoDelay(flag: boolean): this;
   }
   export function createSecureContext(options: { cert: Uint8Array; key: Uint8Array }): SecureContext;
+  export function connect(options: TLSConnectOptions): TLSSocket;
 }

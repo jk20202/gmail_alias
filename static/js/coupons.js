@@ -7,7 +7,7 @@ function couponMoney(c) {
   return k ? `${a[k]} ${k}` : (c.percentOff ? c.percentOff + '%' : '-');
 }
 function couponStatus(c) {
-  if (c.status !== 'Active') return '<span class="badge badge-secondary">已停用</span>';
+  if (String(c.status || '').toLowerCase() !== 'active') return '<span class="badge badge-secondary">已停用</span>';
   if (c.redeemable === false) return '<span class="badge badge-warning">不可兑换：' + esc(String(c.notRedeemableReason || '')) + '</span>';
   return '<span class="badge badge-success">生效中</span>';
 }
@@ -42,7 +42,7 @@ async function loadCoupons() {
         <td>${Number(c.timesRedeemed || 0)} / ${c.maxRedemptions == null ? '不限' : esc(String(c.maxRedemptions))}</td>
         <td>${esc(fmtCouponTime(c.redeemBy))}</td>
         <td>${couponStatus(c)}</td>
-        <td>${c.status === 'Active'
+        <td>${String(c.status || '').toLowerCase() === 'active'
           ? `<button class="btn btn-danger btn-sm" onclick="deactivateCoupon('${esc(c.id)}', '${esc(c.code || c.name || '')}')">停用</button>`
           : '-'}</td>
       </tr>`).join('')}</tbody></table>`;

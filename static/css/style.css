@@ -920,3 +920,8 @@ html[data-theme="dark"] pre.code { background: #0b0c0f !important; }
 html[data-theme="dark"] .toast { background: #26272e; }
 html[data-theme="dark"] input::placeholder, html[data-theme="dark"] textarea::placeholder { color: var(--text-lighter); }
 html[data-theme="dark"] .mail-empty { color: var(--text-light); }
+
+/* 邮箱托管方式选择 */
+.bind-choice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.bind-choice-grid .btn{width:100%;white-space:normal;min-height:42px}
+@media(max-width:560px){.bind-choice-grid{grid-template-columns:1fr}}

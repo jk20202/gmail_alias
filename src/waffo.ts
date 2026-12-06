@@ -635,8 +635,14 @@ const COUPON_FIELDS = `id name code status redeemable notRedeemableReason discou
 function normalizeCoupon(c: any): any {
   const list = c?.amountOff;
   const amountOff: Record<string, string> = {};
-  if (Array.isArray(list)) for (const m of list) if (m?.currency) amountOff[m.currency] = String(m.amount);
-  else if (list && typeof list === 'object') Object.assign(amountOff, list);
+  const put = (currency: string, v: unknown) => {
+    const s = String(v ?? '');
+    // GraphQL 的 Money.amount 是分为单位整数("1900"),创建接口的回显可能是展示格式("19.00")。
+    // 统一成展示格式,避免后台把 $19 显示成 1900 USD。
+    amountOff[currency] = s && !s.includes('.') && /^\d+$/.test(s) ? (Number(s) / 100).toFixed(2) : s;
+  };
+  if (Array.isArray(list)) for (const m of list) if (m?.currency) put(m.currency, m.amount);
+  else if (list && typeof list === 'object') for (const [k, v] of Object.entries(list)) put(k, v);
   return { ...c, amountOff };
 }
 

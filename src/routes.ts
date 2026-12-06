@@ -6,7 +6,7 @@ import {
   startGoogleDeviceFlow, pollGoogleDeviceFlow, getGoogleCreds, saveGoogleCreds, googleConfigStatus,
 } from './oauth';
 import { fetchEmails, markEmailsRead, markEmailsReadBySender, toEmail } from './emailService';
-import { sha256, randomLabel, nowISO } from './utils';
+import { sha256, randomLabel, nowISO, encrypt } from './utils';
 import { pollAndPush, sendTestEvent } from './webhook';
 import {
   getAppConfig, saveAppConfig, applyConfigPatch, peekAppConfig, planLimitsFor, aliasTtlMs,
@@ -783,6 +783,10 @@ export async function accountAuthStatus(ctx: Ctx): Promise<Response> {
   });
 }
 
+// IMAP 连接测试由 Node 运行时注入(src 不直接依赖 Node 模块,CF 构建仍可编译)
+let imapTester: ((cfg: { host: string; port: number; username: string; password: string }) => Promise<true>) | null = null;
+export function setImapTester(fn: typeof imapTester): void { imapTester = fn; }
+
 // 绑定 IMAP(应用密码)收信账号
 // 校验字段 -> 加密密码 -> 测试连接(能登录 INBOX 才算通过) -> 落库(upsert) -> 记日志
 export async function accountBindImap(ctx: Ctx): Promise<Response> {
@@ -802,8 +806,15 @@ export async function accountBindImap(ctx: Ctx): Promise<Response> {
 
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail('请填写有效的邮箱地址');
 
+  // 是否走真正的 IMAP 直连(应用密码)。没有 imap_host/imap_pass 才是旧的转发方式。
+  const imapHost = typeof body.imap_host === 'string' ? body.imap_host.trim() : '';
+  const imapPass = typeof body.imap_pass === 'string' ? body.imap_pass.replace(/\s+/g, '') : '';
+  const imapUser = typeof body.imap_user === 'string' ? body.imap_user.replace(/\s+/g, '') : email;
+  const imapPort = parseInt(String(body.imap_port || 993), 10) || 993;
+  const isImap = !!imapHost || !!imapPass;
+
   // 同一用户不要重复绑定同一个邮箱
-  const dup = await db.getMailAccountByUserAndEmail(ctx.env, user.id, 'forward', email);
+  const dup = await db.getMailAccountByUserAndEmail(ctx.env, user.id, isImap ? 'imap' : 'forward', email);
   if (dup) return fail('该邮箱已绑定,请勿重复添加');
 
   // v3 套餐限制: 可托管主邮箱数(0 = 不限)
@@ -820,6 +831,24 @@ export async function accountBindImap(ctx: Ctx): Promise<Response> {
       return fail(`当前套餐或系统设置不允许设为「${ACCESS_POLICY_LABEL[access]}」`, 403);
     }
     access = 'private';
+  }
+
+  if (isImap) {
+    if (!imapHost || !imapPass || !imapUser) return fail('请填写 IMAP 服务器、账号与应用密码');
+    if (!imapTester) return fail('当前运行环境不支持 IMAP 直连', 501);
+    try {
+      await imapTester({ host: imapHost, port: imapPort, username: imapUser, password: imapPass });
+    } catch (e) { return fail('IMAP 连接失败：' + (e as Error).message); }
+    const encPass = await encrypt(imapPass, ctx.env);
+    const accId = await db.addImapAccount(
+      ctx.env, user.id, email, imapHost, imapPort, imapUser, encPass, access === 'public',
+      aliasTemplate || null,
+    );
+    await ctx.env.DB.prepare('UPDATE mail_accounts SET access = ?, supports_alias = ? WHERE id = ?')
+      .bind(access, aliasTemplate ? 1 : 0, accId).run();
+    await db.addLog(ctx.env, user.id, user.username, email, 'bind_mailbox_imap',
+      `以 IMAP 直连方式绑定 ${email}(${imapHost}:${imapPort}, 访问策略: ${ACCESS_POLICY_LABEL[access]})`);
+    return ok({ id: accId, provider: 'imap', email, access, supports_alias: !!aliasTemplate, imap_host: imapHost, imap_port: imapPort });
   }
 
   const { id, forward_address } = await db.addForwardAccount(ctx.env, user.id, email, {

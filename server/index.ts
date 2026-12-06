@@ -18,6 +18,8 @@ import { setDnsResolver, setSelfAddresses } from '../src/safeurl';
 import { lookup, Resolver } from 'node:dns/promises';
 import { startSmtp } from './smtp';
 import { setMxResolver } from '../src/domains';
+import { setImapTester } from '../src/routes';
+import { testImapConnection, syncImapAccounts } from './imap';
 import { networkInterfaces } from 'node:os';
 
 // 出站 URL 校验需要真实 DNS 解析(防 SSRF);把本机所有网卡地址与站点自身域名也列为「不可回调」
@@ -62,6 +64,9 @@ async function main(): Promise<void> {
     await saveAppConfig(env, { ...config, mail: { ...mail, ...seedPatch } });
   }
 
+  // 让「绑定邮箱」走真正的 IMAP 连接测试(应用密码当场验证)
+  setImapTester(testImapConnection);
+
   const server = startHttp(worker, env, { port: cfg.port, host: cfg.host, maxBodyBytes: cfg.maxBodyBytes });
 
   // 每分钟补推: 与 Workers 的 cron 触发器等价(实时推送在收信入口里完成,这里只兜底)
@@ -70,6 +75,11 @@ async function main(): Promise<void> {
       waitUntil(p: Promise<unknown>) { p.catch(e => console.error('[cron]', e)); },
       passThroughOnException() { /* noop */ },
     } as unknown as ExecutionContext).catch(e => console.error('[cron] scheduled error:', e));
+    // IMAP 直连邮箱:每分钟把新邮件按原始 MIME 入库,后续归属/查询/推送全部复用既有链路
+    void syncImapAccounts(env).then(r => {
+      if (r.messages) console.log(`[imap] 同步 ${r.accounts} 个邮箱,新入库 ${r.messages} 封`);
+      if (r.errors.length) console.warn('[imap] 同步异常:', r.errors.slice(0, 3).join(' | '));
+    }).catch(e => console.error('[imap] sync error:', (e as Error).message));
   }, CRON_INTERVAL_MS);
   // HTTP 服务本身会让进程保活;定时器不占用事件循环,方便收到信号后干净退出
   (timer as unknown as { unref?: () => void }).unref?.();
