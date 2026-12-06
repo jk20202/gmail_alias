@@ -1,14 +1,19 @@
 // D1 数据访问层 - 封装所有 SQL 操作
 import type { Env, SafeUser, SafeMailAccount, MailAccountRaw, Alias, AliasStatus, Webhook, WebhookTarget, WebhookDelivery, UserAlias, EmailRow } from './types';
-import { sha256, randomHex, maskToken, nowISO, buildAliasFull, decrypt, encrypt, splitEmail, isAliasUnsupportedDomain } from './utils';
+import { sha256, randomHex, maskToken, nowISO, buildAliasFull, decrypt, encrypt, splitEmail } from './utils';
+import { planLimitsFor, aliasTtlMs, isUnsupportedAliasDomain } from './appconfig';
+import { authorizeMailAccount, accessOf } from './authz';
 
 const SESSION_TTL_DAYS = 7;
 const LOG_RETENTION_DAYS = 30;
 const LOG_MAX_RECORDS = 20000; // 日志最大记录数,超过则舍弃旧的
 
 // ============ 多别名业务常量 ============
-export const MAX_ACTIVE_ALIASES = 5;            // 每用户同时生效的别名上限
-export const ALIAS_TTL_MS = 60 * 60 * 1000;     // 别名有效期 1 小时
+// ⚠ v3 起这两个常量**只用于老数据迁移**,运行时的别名数量上限 / 有效期一律按用户套餐走:
+//   planLimitsFor(env, userId) + aliasTtlMs(limits)  (src/appconfig.ts,管理员后台可改)
+// 以前写死在这里,导致改个数字就要提交 + 部署。
+export const MAX_ACTIVE_ALIASES = 5;            // (仅迁移用)历史默认值
+export const ALIAS_TTL_MS = 60 * 60 * 1000;     // (仅迁移用)历史默认值 1 小时
 export const ALIAS_HISTORY_KEEP = 30;           // 非收藏别名最多保留条数(历史列表 3 页 x 10 条)
 export const ALIAS_HISTORY_PAGE_SIZE = 10;
 
@@ -27,7 +32,11 @@ export const ALIAS_HISTORY_PAGE_SIZE = 10;
 //   emails.body_text: email.ts 入库时 minimal 解析 text/plain 存到这里(限 4KB)
 //                     webhook push 直接读这字段做推送卡片,延迟从分钟级降到秒级
 //                     同时修复了原 m.body/m.html 留空导致推送卡片永远显示「(无正文)」的问题
-const SCHEMA_VERSION = '9';
+// v10 (v3 SaaS): 多租户化
+//   users.plan / users.plan_expires_at : 用户套餐(free/pro),到期时间为空 = 不过期
+//   mail_accounts.access               : 三态访问策略 private / public / subscriber,
+//                                        is_public 沦为 access='public' 的兼容镜像
+const SCHEMA_VERSION = '10';
 
 export async function ensureSchema(env: Env): Promise<void> {
   try {
@@ -231,6 +240,22 @@ export async function ensureSchema(env: Env): Promise<void> {
     ).bind(exp, iso, iso).run();
   } catch { /* 旧表不存在则跳过 */ }
 
+  // ===== v10: SaaS 多租户 —— 用户套餐 + 邮箱三态访问策略 =====
+  for (const col of [
+    'ALTER TABLE users ADD COLUMN plan TEXT NOT NULL DEFAULT \'free\'',
+    'ALTER TABLE users ADD COLUMN plan_expires_at TEXT',
+    'ALTER TABLE mail_accounts ADD COLUMN access TEXT NOT NULL DEFAULT \'private\'',
+    'CREATE INDEX IF NOT EXISTS idx_mail_accounts_access ON mail_accounts(access)',
+  ]) {
+    try { await env.DB.prepare(col).run(); } catch { /* 列/索引已存在 */ }
+  }
+  // 老数据:原来 is_public=1 的邮箱 → public,其余 private
+  try {
+    await env.DB.prepare(
+      `UPDATE mail_accounts SET access = 'public' WHERE is_public = 1 AND access <> 'public'`
+    ).run();
+  } catch { /* ignore */ }
+
   try {
     await env.KV.put('schema_version', SCHEMA_VERSION);
   } catch { /* ignore */ }
@@ -253,6 +278,8 @@ interface MailAccountRow {
   // v2: 专属转发地址 / 是否支持别名
   forward_address?: string | null;
   supports_alias?: number | null;
+  // v3: 三态访问策略(迁移后一定有;类型上保持可选是为了兼容迁移中途的读取)
+  access?: string | null;
 }
 interface AliasRow {
   user_id: string; mail_account_id: string; label: string;
@@ -299,6 +326,7 @@ function toSafeMailAccount(row: MailAccountRow): SafeMailAccount {
     provider,
     email: row.email,
     is_public: row.is_public === 1,
+    access: accessOf(row),
     created_at: row.created_at,
     // IMAP(应用密码)绑定: 有密文即视为已配置,但绝不回显明文/密文
     token_masked: provider === 'imap'
@@ -366,7 +394,20 @@ async function toSafeUser(env: Env, row: UserRow): Promise<SafeUser> {
     active_alias_count: cntRow?.cnt || 0,
     created_at: row.created_at,
     last_login: row.last_login || null,
+    // v3: 套餐信息。plan_active 由服务端算好(管理员恒为 true)。
+    plan: (row as UserRow & { plan?: string | null }).plan === 'pro' ? 'pro' : 'free',
+    plan_expires_at: (row as UserRow & { plan_expires_at?: string | null }).plan_expires_at || null,
+    plan_active: row.is_admin === 1 || (
+      (row as UserRow & { plan?: string | null }).plan === 'pro'
+      && planNotExpired((row as UserRow & { plan_expires_at?: string | null }).plan_expires_at)
+    ),
   };
+}
+
+function planNotExpired(iso: string | null | undefined): boolean {
+  if (!iso) return true;
+  const t = new Date(iso).getTime();
+  return !Number.isNaN(t) && t > Date.now();
 }
 
 // ============ 初始化(默认管理员) ============
@@ -400,6 +441,9 @@ export interface BasicUser {
   disabled: boolean;
   created_at: string;
   last_login?: string | null;
+  plan: 'free' | 'pro';
+  plan_expires_at: string | null;
+  plan_active: boolean;
 }
 
 const userCache = new Map<string, { user: BasicUser; ts: number }>();
@@ -409,8 +453,8 @@ export async function getUserBasic(env: Env, userId: string): Promise<BasicUser 
   const hit = userCache.get(userId);
   if (hit && Date.now() - hit.ts < USER_CACHE_TTL) return hit.user;
   const row = await env.DB.prepare(
-    'SELECT id, username, is_admin, disabled, created_at, last_login FROM users WHERE id = ?'
-  ).bind(userId).first<{ id: string; username: string; is_admin: number; disabled: number; created_at: string; last_login?: string | null }>();
+    'SELECT id, username, is_admin, disabled, created_at, last_login, plan, plan_expires_at FROM users WHERE id = ?'
+  ).bind(userId).first<{ id: string; username: string; is_admin: number; disabled: number; created_at: string; last_login?: string | null; plan?: string | null; plan_expires_at?: string | null }>();
   if (!row) return null;
   const user: BasicUser = {
     id: row.id,
@@ -419,6 +463,9 @@ export async function getUserBasic(env: Env, userId: string): Promise<BasicUser 
     disabled: row.disabled === 1,
     created_at: row.created_at,
     last_login: row.last_login || null,
+    plan: row.plan === 'pro' ? 'pro' : 'free',
+    plan_expires_at: row.plan_expires_at || null,
+    plan_active: row.is_admin === 1 || (row.plan === 'pro' && planNotExpired(row.plan_expires_at)),
   };
   userCache.set(userId, { user, ts: Date.now() });
   return user;
@@ -483,6 +530,23 @@ export async function updateUser(env: Env, userId: string, opts: {
     await env.DB.prepare('UPDATE users SET disabled = ? WHERE id = ?')
       .bind(opts.disabled ? 1 : 0, userId).run();
   }
+  invalidateUserCache(userId);
+  return getUserById(env, userId);
+}
+
+// v3: 管理员设置用户套餐。expiresAt 为 null = 不过期(手动授予)。
+// 这就是「我可自定义设置某个用户是否要付费订阅」的入口;Waffo 支付回调最终也落到这里。
+export async function setUserPlan(
+  env: Env, userId: string, plan: 'free' | 'pro', expiresAt: string | null,
+): Promise<SafeUser | null> {
+  if (expiresAt) {
+    const t = new Date(expiresAt).getTime();
+    if (Number.isNaN(t)) throw new Error('到期时间格式无效');
+    expiresAt = new Date(t).toISOString();
+  }
+  await env.DB.prepare('UPDATE users SET plan = ?, plan_expires_at = ? WHERE id = ?')
+    .bind(plan, plan === 'pro' ? expiresAt : null, userId).run();
+  invalidateUserCache(userId);
   return getUserById(env, userId);
 }
 
@@ -504,6 +568,7 @@ export async function touchLastLogin(env: Env, userId: string): Promise<void> {
   try {
     await env.DB.prepare('UPDATE users SET last_login = ? WHERE id = ?')
       .bind(new Date().toISOString(), userId).run();
+    invalidateUserCache(userId);
   } catch { /* 旧部署无 last_login 列时失败一次,不影响登录主流程 */ }
 }
 
@@ -567,12 +632,13 @@ export async function listMailAccounts(env: Env, userId: string): Promise<SafeMa
   return (results || []).map(toSafeMailAccount);
 }
 
-// 原始账号(含解密 token),内部用
+// 「用户能不能用这个邮箱」的唯一入口 —— 内部走 src/authz.ts:
+//   自己的 / 公开免费的 → 可用;仅订阅用户的 → 订阅生效才可用;别人的私有邮箱 → null。
+// ⚠ 不要再在别处写 `OR is_public = 1` 就地判定。
 export async function getMailAccountRaw(env: Env, userId: string, accountId: string): Promise<MailAccountRaw | null> {
-  const row = await env.DB.prepare(
-    `SELECT * FROM mail_accounts WHERE id = ? AND (user_id = ? OR is_public = 1)`
-  ).bind(accountId, userId).first<MailAccountRow>();
-  return row ? (row as unknown as MailAccountRaw) : null;
+  const d = await authorizeMailAccount(env, userId, accountId);
+  if (!d.ok || !d.account) return null;
+  return d.account as unknown as MailAccountRaw;
 }
 
 export async function getMailAccountById(env: Env, accountId: string): Promise<MailAccountRaw | null> {
@@ -588,12 +654,14 @@ export async function getMailAccountByUserAndEmail(env: Env, userId: string, pro
   ).bind(userId, provider, email).first<MailAccountRow>();
 }
 
-// 列出用户可用的邮箱(自己的 + 别人公开的),不含 token
+// 列出用户可用的邮箱(自己的 + 公开免费的),不含 token。
+// ⚠ 「仅订阅用户」的邮箱**故意不进这个列表**: 它只能按需校验(lookup / 带 id 直接用),
+//   否则别人翻一遍列表就能把订阅专属邮箱全部收集走。
 export async function listAvailableAccounts(env: Env, userId: string): Promise<Array<SafeMailAccount & { owner: string; is_own: boolean }>> {
   const { results } = await env.DB.prepare(
     `SELECT ma.*, u.username AS owner_name, u.id AS owner_id
      FROM mail_accounts ma JOIN users u ON ma.user_id = u.id
-     WHERE ma.user_id = ? OR ma.is_public = 1
+     WHERE ma.user_id = ? OR ma.access = 'public' OR (ma.access IS NULL AND ma.is_public = 1)
      ORDER BY ma.created_at`
   ).bind(userId).all<MailAccountRow & { owner_name: string; owner_id: string }>();
   return (results || []).map(r => ({
@@ -709,10 +777,25 @@ export async function getImapAccountById(env: Env, accountId: string): Promise<I
   };
 }
 
-export async function updateMailAccount(env: Env, userId: string, accountId: string, isPublic?: boolean): Promise<void> {
-  if (isPublic !== undefined) {
-    await env.DB.prepare('UPDATE mail_accounts SET is_public = ? WHERE id = ? AND user_id = ?')
-      .bind(isPublic ? 1 : 0, accountId, userId).run();
+// 写入访问策略的唯一出口: access 与 is_public 镜像同时更新,避免两列各说各话。
+// 调用方负责先用 appconfig.canSetAccessPolicy() 校验「有没有权限设成这个策略」。
+async function writeMailAccountAccess(env: Env, accountId: string, access: string, ownerCheck?: string): Promise<void> {
+  const isPublic = access === 'public' ? 1 : 0;
+  if (ownerCheck) {
+    await env.DB.prepare('UPDATE mail_accounts SET access = ?, is_public = ? WHERE id = ? AND user_id = ?')
+      .bind(access, isPublic, accountId, ownerCheck).run();
+  } else {
+    await env.DB.prepare('UPDATE mail_accounts SET access = ?, is_public = ? WHERE id = ?')
+      .bind(access, isPublic, accountId).run();
+  }
+}
+
+// 兼容旧签名: 只传 is_public 时映射为 public / private
+export async function updateMailAccount(env: Env, userId: string, accountId: string, isPublic?: boolean, access?: string): Promise<void> {
+  if (access !== undefined) {
+    await writeMailAccountAccess(env, accountId, access, userId);
+  } else if (isPublic !== undefined) {
+    await writeMailAccountAccess(env, accountId, isPublic ? 'public' : 'private', userId);
   }
 }
 
@@ -732,10 +815,11 @@ export async function updateMailAccountConfig(
     .bind(...binds).run();
 }
 
-export async function adminUpdateMailAccount(env: Env, accountId: string, isPublic?: boolean): Promise<void> {
-  if (isPublic !== undefined) {
-    await env.DB.prepare('UPDATE mail_accounts SET is_public = ? WHERE id = ?')
-      .bind(isPublic ? 1 : 0, accountId).run();
+export async function adminUpdateMailAccount(env: Env, accountId: string, isPublic?: boolean, access?: string): Promise<void> {
+  if (access !== undefined) {
+    await writeMailAccountAccess(env, accountId, access);
+  } else if (isPublic !== undefined) {
+    await writeMailAccountAccess(env, accountId, isPublic ? 'public' : 'private');
   }
 }
 
@@ -770,14 +854,13 @@ export async function getAlias(env: Env, userId: string): Promise<Alias | null> 
 
 export async function setAlias(env: Env, userId: string, mailAccountId: string, label: string): Promise<{ alias: Alias | null; err?: string }> {
   // 校验邮箱可用(自己或公开)
-  const account = await env.DB.prepare(
-    'SELECT * FROM mail_accounts WHERE id = ? AND (user_id = ? OR is_public = 1)'
-  ).bind(mailAccountId, userId).first<MailAccountRow>();
+  // 鉴权统一走 authz(自己的 / 公开免费 / 订阅生效时的「仅订阅用户」)
+  const account = await getMailAccountRaw(env, userId, mailAccountId);
   if (!account) return { alias: null, err: '未找到指定的邮箱或无权使用' };
 
   // 不支持别名收信的域名(QQ/163 等): 绑定可读信,但禁止创建别名
   const accDomain = splitEmail(account.email).domain;
-  if (isAliasUnsupportedDomain(accDomain)) {
+  if (isUnsupportedAliasDomain(env, accDomain)) {
     return { alias: null, err: '该邮箱域名不支持别名收信,无法创建别名(仅可读取该收件箱)' };
   }
 
@@ -898,14 +981,14 @@ export async function countActiveAliases(env: Env, userId: string): Promise<numb
 export async function createUserAlias(
   env: Env, userId: string, mailAccountId: string, label: string
 ): Promise<{ alias: UserAlias | null; err?: string }> {
-  const account = await env.DB.prepare(
-    'SELECT * FROM mail_accounts WHERE id = ? AND (user_id = ? OR is_public = 1)'
-  ).bind(mailAccountId, userId).first<MailAccountRow>();
+  // 鉴权统一走 authz(自己的 / 公开免费 / 订阅生效时的「仅订阅用户」)
+  const account = await getMailAccountRaw(env, userId, mailAccountId);
   if (!account) return { alias: null, err: '未找到指定的邮箱或无权使用' };
 
   // 不支持别名收信的域名(QQ/163 等): 绑定可读信,但禁止创建别名
+  // v3: 清单在管理员后台可改(src/appconfig.ts),不再写死在代码里
   const accDomain = splitEmail(account.email).domain;
-  if (isAliasUnsupportedDomain(accDomain)) {
+  if (isUnsupportedAliasDomain(env, accDomain)) {
     return { alias: null, err: '该邮箱域名不支持别名收信,无法创建别名(仅可读取该收件箱)' };
   }
 
@@ -913,9 +996,11 @@ export async function createUserAlias(
   if (!full) return { alias: null, err: '别名生成失败,邮箱格式错误' };
 
   await expireStaleAliases(env, userId);
+  // 套餐限制: 同时生效别名数 + 有效期,均来自管理员后台配置
+  const limits = await planLimitsFor(env, userId);
   const active = await countActiveAliases(env, userId);
-  if (active >= MAX_ACTIVE_ALIASES) {
-    return { alias: null, err: `可创建邮箱已达到上限(${MAX_ACTIVE_ALIASES}个),请先停用或删除一个` };
+  if (limits.max_active_aliases > 0 && active >= limits.max_active_aliases) {
+    return { alias: null, err: `可创建邮箱已达到当前套餐上限(${limits.max_active_aliases}个),请先停用或删除一个` };
   }
 
   const dup = await env.DB.prepare(
@@ -923,7 +1008,7 @@ export async function createUserAlias(
   ).bind(userId, full).first<{ id: string }>();
 
   const now = nowISO();
-  const expiresAt = new Date(Date.now() + ALIAS_TTL_MS).toISOString();
+  const expiresAt = new Date(Date.now() + aliasTtlMs(limits)).toISOString();
   if (dup) {
     // 已存在同名别名 -> 直接重新启用(续期)
     await env.DB.prepare(
@@ -952,13 +1037,14 @@ export async function restoreAlias(
   if (!row) return { alias: null, err: '别名不存在' };
 
   await expireStaleAliases(env, userId);
+  const limits = await planLimitsFor(env, userId);
   if (row.status !== 'active') {
     const active = await countActiveAliases(env, userId);
-    if (active >= MAX_ACTIVE_ALIASES) {
-      return { alias: null, err: `可创建邮箱已达到上限(${MAX_ACTIVE_ALIASES}个),请先停用或删除一个` };
+    if (limits.max_active_aliases > 0 && active >= limits.max_active_aliases) {
+      return { alias: null, err: `可创建邮箱已达到当前套餐上限(${limits.max_active_aliases}个),请先停用或删除一个` };
     }
   }
-  const expiresAt = new Date(Date.now() + ALIAS_TTL_MS).toISOString();
+  const expiresAt = new Date(Date.now() + aliasTtlMs(limits)).toISOString();
   await env.DB.prepare(
     `UPDATE user_aliases SET status='active', expires_at=?, last_used_at=? WHERE id=? AND user_id=?`
   ).bind(expiresAt, nowISO(), aliasId, userId).run();
@@ -966,7 +1052,7 @@ export async function restoreAlias(
   return { alias: await getAliasRowById(env, userId, aliasId) };
 }
 
-// 续期:再延 1 小时
+// 续期:再延一个套餐有效期
 export async function renewAlias(
   env: Env, userId: string, aliasId: string
 ): Promise<{ alias: UserAlias | null; err?: string }> {
@@ -975,7 +1061,9 @@ export async function renewAlias(
   ).bind(aliasId, userId).first<{ status: string }>();
   if (!row) return { alias: null, err: '别名不存在' };
   if (row.status !== 'active') return { alias: null, err: '别名已失效,请点击恢复启用' };
-  const expiresAt = new Date(Date.now() + ALIAS_TTL_MS).toISOString();
+  const limits = await planLimitsFor(env, userId);
+  if (!limits.alias_renewable) return { alias: null, err: '当前套餐不支持手动续期' };
+  const expiresAt = new Date(Date.now() + aliasTtlMs(limits)).toISOString();
   await env.DB.prepare(
     `UPDATE user_aliases SET expires_at=?, last_used_at=? WHERE id=? AND user_id=?`
   ).bind(expiresAt, nowISO(), aliasId, userId).run();
@@ -1424,6 +1512,19 @@ export async function getSetting(env: Env, key: string): Promise<string | null> 
   return row?.value ?? null;
 }
 
+// ============ v3: 套餐额度相关计数 ============
+export async function countMailAccountsOfUser(env: Env, userId: string): Promise<number> {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS c FROM mail_accounts WHERE user_id = ?')
+    .bind(userId).first<{ c: number }>();
+  return row?.c || 0;
+}
+
+export async function countWebhooksOfUser(env: Env, userId: string): Promise<number> {
+  const row = await env.DB.prepare('SELECT COUNT(*) AS c FROM webhooks WHERE user_id = ?')
+    .bind(userId).first<{ c: number }>();
+  return row?.c || 0;
+}
+
 export async function setSetting(env: Env, key: string, value: string): Promise<void> {
   await env.DB.prepare(
     'INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'
@@ -1473,19 +1574,21 @@ export async function saveUserGoogleCreds(env: Env, userId: string, clientId: st
 // 系统不再为每个邮箱生成专属地址。
 export async function addForwardAccount(
   env: Env, userId: string, email: string,
-  opts: { isPublic?: boolean; supportsAlias?: boolean; aliasTemplate?: string | null; notes?: string | null } = {},
+  opts: { isPublic?: boolean; access?: string; supportsAlias?: boolean; aliasTemplate?: string | null; notes?: string | null } = {},
 ): Promise<{ id: string; forward_address: string | null }> {
   const id = 'v' + randomHex(4);
   // 不再生成 per-account 专属地址;统一地址由 env.UNIFIED_FORWARD_ADDRESS 提供
   const unifiedAddr = (env.UNIFIED_FORWARD_ADDRESS || '').trim() || null;
+  const access = opts.access || (opts.isPublic === true ? 'public' : 'private');
   await env.DB.prepare(
     `INSERT INTO mail_accounts
        (id, user_id, provider, email, access_token, refresh_token, token_expires_at,
-        is_public, created_at, alias_template, notes, forward_address, supports_alias)
-     VALUES(?,?, 'forward', ?, '', '', '', ?, ?, ?, ?, ?, ?)`
+        is_public, access, created_at, alias_template, notes, forward_address, supports_alias)
+     VALUES(?,?, 'forward', ?, '', '', '', ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     id, userId, email,
-    opts.isPublic === true ? 1 : 0,
+    access === 'public' ? 1 : 0,
+    access,
     nowISO(),
     opts.aliasTemplate || null,
     opts.notes || null,
@@ -1501,7 +1604,7 @@ export async function addForwardAccount(
 export async function updateForwardAccountConfig(
   env: Env, userId: string, accountId: string,
   opts: {
-    supportsAlias?: boolean; isPublic?: boolean; aliasTemplate?: string | null;
+    supportsAlias?: boolean; isPublic?: boolean; access?: string; aliasTemplate?: string | null;
     notes?: string | null; forwardAddress?: string | null;
   },
 ): Promise<{ forwardAddressTaken?: boolean }> {
@@ -1525,7 +1628,8 @@ export async function updateForwardAccountConfig(
     }
   }
   if (opts.supportsAlias !== undefined) { sets.push('supports_alias = ?'); binds.push(opts.supportsAlias ? 1 : 0); }
-  if (opts.isPublic !== undefined) { sets.push('is_public = ?'); binds.push(opts.isPublic ? 1 : 0); }
+  if (opts.access !== undefined) { sets.push('access = ?'); binds.push(opts.access); sets.push('is_public = ?'); binds.push(opts.access === 'public' ? 1 : 0); }
+  else if (opts.isPublic !== undefined) { sets.push('access = ?'); binds.push(opts.isPublic ? 'public' : 'private'); sets.push('is_public = ?'); binds.push(opts.isPublic ? 1 : 0); }
   if (opts.aliasTemplate !== undefined) { sets.push('alias_template = ?'); binds.push(opts.aliasTemplate); }
   if (opts.notes !== undefined) { sets.push('notes = ?'); binds.push(opts.notes); }
   if (!sets.length) return { forwardAddressTaken };
@@ -1573,23 +1677,60 @@ export async function listUnmatchedEmails(env: Env, limit = 20): Promise<Array<{
 // 收信自检:给一个收件地址,回报它能否被归属到某个邮箱(不实际收信,纯查询)
 export async function probeRecipient(
   env: Env, addr: string,
+  viewer?: { id: string; is_admin?: boolean },
 ): Promise<{ addr: string; matched: 'alias' | 'account' | 'forward' | null; accountId: string | null; accountEmail: string | null; aliasId: string | null }> {
   const a = (addr || '').trim().toLowerCase();
+  let out: { addr: string; matched: 'alias' | 'account' | 'forward' | null; accountId: string | null; accountEmail: string | null; aliasId: string | null };
   const alias = await env.DB.prepare(
     "SELECT id, mail_account_id FROM user_aliases WHERE lower(full) = ? AND status = 'active'"
   ).bind(a).first<{ id: string; mail_account_id: string }>();
   if (alias) {
     const acc = await env.DB.prepare('SELECT email FROM mail_accounts WHERE id = ?')
       .bind(alias.mail_account_id).first<{ email: string }>();
-    return { addr: a, matched: 'alias', accountId: alias.mail_account_id, accountEmail: acc?.email || null, aliasId: alias.id };
+    out = { addr: a, matched: 'alias', accountId: alias.mail_account_id, accountEmail: acc?.email || null, aliasId: alias.id };
+  } else {
+    const acc2 = await env.DB.prepare('SELECT id, email FROM mail_accounts WHERE lower(email) = ?')
+      .bind(a).first<{ id: string; email: string }>();
+    if (acc2) {
+      out = { addr: a, matched: 'account', accountId: acc2.id, accountEmail: acc2.email, aliasId: null };
+    } else {
+      const acc3 = await env.DB.prepare('SELECT id, email FROM mail_accounts WHERE lower(forward_address) = ?')
+        .bind(a).first<{ id: string; email: string }>();
+      out = acc3
+        ? { addr: a, matched: 'forward', accountId: acc3.id, accountEmail: acc3.email, aliasId: null }
+        : { addr: a, matched: null, accountId: null, accountEmail: null, aliasId: null };
+    }
   }
-  const acc2 = await env.DB.prepare('SELECT id, email FROM mail_accounts WHERE lower(email) = ?')
-    .bind(a).first<{ id: string; email: string }>();
-  if (acc2) return { addr: a, matched: 'account', accountId: acc2.id, accountEmail: acc2.email, aliasId: null };
-  const acc3 = await env.DB.prepare('SELECT id, email FROM mail_accounts WHERE lower(forward_address) = ?')
-    .bind(a).first<{ id: string; email: string }>();
-  if (acc3) return { addr: a, matched: 'forward', accountId: acc3.id, accountEmail: acc3.email, aliasId: null };
-  return { addr: a, matched: null, accountId: null, accountEmail: null, aliasId: null };
+  // v3: 自检结果会暴露「某个地址是否已登记、属于哪个邮箱」。只能看到自己有权使用的邮箱,
+  //     其余一律按「未登记」回答 —— 与 authz 的「不存在 = 无权限」口径一致。
+  if (out.accountId && viewer && !viewer.is_admin) {
+    const d = await authorizeMailAccount(env, viewer.id, out.accountId);
+    if (!d.ok || !d.is_own) {
+      return { addr: a, matched: null, accountId: null, accountEmail: null, aliasId: null };
+    }
+  }
+  return out;
+}
+
+// v3: 用户在某些邮箱(通常是别人的)下拥有的全部别名 id —— 用于把读信范围收窄到「自己的别名」
+export async function listAliasIdsOnAccounts(env: Env, userId: string, accountIds: string[]): Promise<string[]> {
+  if (!accountIds.length) return [];
+  const ph = accountIds.map(() => '?').join(',');
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM user_aliases WHERE user_id = ? AND status <> 'archived' AND mail_account_id IN (${ph})`
+  ).bind(userId, ...accountIds).all<{ id: string }>();
+  return (results || []).map(r => r.id);
+}
+
+// v3: 在一批邮件 id 里筛出「投递到该用户自己别名」的那些(别人邮箱里的邮件只能动这些)
+export async function filterEmailIdsByAliasOwner(env: Env, userId: string, ids: string[]): Promise<string[]> {
+  if (!ids.length) return [];
+  const ph = ids.map(() => '?').join(',');
+  const { results } = await env.DB.prepare(
+    `SELECT e.id FROM emails e JOIN user_aliases ua ON ua.id = e.alias_id
+      WHERE ua.user_id = ? AND e.id IN (${ph})`
+  ).bind(userId, ...ids).all<{ id: string }>();
+  return (results || []).map(r => r.id);
 }
 
 // 统计指定别名/邮箱的未读邮件数(用于前端小板块红点)
@@ -1698,6 +1839,10 @@ export interface ListEmailsOpts {
   accountIds: string[];            // 允许查看的邮箱(自己的 + 公开的)
   accountId?: string;              // 指定某个邮箱
   aliasId?: string;                // 指定某个别名
+  // v3 权限收口: sharedAccountIds 里的邮箱**不属于查询者本人**,只能看投递到
+  // aliasIdsForShared(查询者在这些邮箱下的别名)的邮件 —— 不允许整箱读别人的邮箱。
+  sharedAccountIds?: string[];
+  aliasIdsForShared?: string[];
   q?: string;                      // 模糊搜索(主题/发件人/收件人)
   startTime?: string;
   endTime?: string;
@@ -1710,6 +1855,17 @@ export async function listEmails(env: Env, opts: ListEmailsOpts): Promise<{ rows
   if (!opts.accountIds.length) return { rows: [], total: 0 };
   const where: string[] = [`account_id IN (${opts.accountIds.map(() => '?').join(',')})`];
   const binds: any[] = [...opts.accountIds];
+
+  // 别人的邮箱: 限定到自己的别名(没有别名就一封都看不到)
+  const shared = (opts.sharedAccountIds || []).filter(id => opts.accountIds.indexOf(id) >= 0);
+  if (shared.length) {
+    const aliasIds = opts.aliasIdsForShared || [];
+    where.push(
+      `(account_id NOT IN (${shared.map(() => '?').join(',')})`
+      + (aliasIds.length ? ` OR alias_id IN (${aliasIds.map(() => '?').join(',')}))` : ')'),
+    );
+    binds.push(...shared, ...aliasIds);
+  }
 
   if (opts.accountId) { where.push('account_id = ?'); binds.push(opts.accountId); }
   if (opts.aliasId) { where.push('alias_id = ?'); binds.push(opts.aliasId); }

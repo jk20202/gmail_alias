@@ -26,12 +26,25 @@ export interface Env {
   // 默认管理员
   ADMIN_USERNAME: string;
   ADMIN_PASSWORD: string;
+  // v3 (saas 分支): 云服务器收信入口的 HMAC 密钥。为空则 /api/ingest/email 关闭。
+  // 真实值只放服务端 .env,不进仓库。
+  INGEST_SECRET?: string;
   // v2 已废弃 OAuth 授权,以下变量保留仅为兼容旧部署,可留空
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   MS_CLIENT_ID?: string;
   MS_CLIENT_SECRET?: string;
 }
+
+// ============ v3 SaaS: 套餐与访问策略 ============
+export type PlanId = 'free' | 'pro';
+
+// 资源(托管邮箱 / 托管域名)的访问策略 —— 唯一鉴权入口 src/authz.ts 按它判定:
+//   private   仅归属者自己可用
+//   public    公开免费:所有登录用户可用,且**会出现在**可用列表里
+//   subscriber 仅订阅用户可用:**不进任何列表接口**,只能按需校验
+//             (「不存在」与「无权限」对外是同一句提示,防止被枚举收集)
+export type AccessPolicy = 'private' | 'public' | 'subscriber';
 
 // 用户(对外脱敏)
 export interface SafeUser {
@@ -45,6 +58,11 @@ export interface SafeUser {
   active_alias_count: number; // 当前生效中的别名数量
   created_at: string;
   last_login: string | null;  // 上次登录时间(ISO),从未登录为 null
+  // v3 SaaS: 用户套餐。plan_expires_at 为 null 表示不过期(管理员手动授予)。
+  // plan_active 是服务端算好的「订阅是否生效」,前端不要自己比较时间。
+  plan?: PlanId;
+  plan_expires_at?: string | null;
+  plan_active?: boolean;
 }
 
 // 邮箱账号(对外脱敏)
@@ -53,6 +71,8 @@ export interface SafeMailAccount {
   provider: 'gmail' | 'outlook' | 'imap' | 'forward';
   email: string;
   is_public: boolean;          // 是否公开共享(公开后其他用户可使用该邮箱/其别名)
+  // v3 SaaS: 三态访问策略。is_public 只是 access === 'public' 的兼容镜像,判定一律看 access。
+  access?: AccessPolicy;
   created_at: string;
   token_masked: string;       // 仅前4后4(v2 无 token,返回空串占位)
   alias_template?: string | null;  // 别名生成规则模板({local}/{domain}/{label})

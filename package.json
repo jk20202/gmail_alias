@@ -1,19 +1,20 @@
 {
-  "name": "mail-alias-cloudflare",
+  "name": "mail-alias-saas",
   "version": "1.0.0",
-  "description": "部署在 Cloudflare Workers 上的别名邮箱管理系统 (Gmail + Outlook/Hotmail OAuth + Webhook)",
-  "main": "src/index.ts",
+  "description": "别名邮箱 SaaS(云服务器 / Node 运行时): 多别名邮箱、邮件聚合查询、Webhook 推送、套餐订阅",
+  "main": "server/index.ts",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "db:init": "wrangler d1 execute mail_alias --file=./schema.sql",
-    "db:remote:init": "wrangler d1 execute mail_alias --remote --file=./schema.sql",
+    "build": "node scripts/build.mjs",
+    "start": "node dist/server.mjs",
+    "init": "node scripts/init-env.mjs",
+    "dev:node": "node scripts/build.mjs && node dist/server.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260828.1",
     "typescript": "^5.4.0",
-    "wrangler": "^4.127.1"
+    "wrangler": "^4.127.1",
+    "esbuild": "^0.28.1"
   },
   "dependencies": {}
 }

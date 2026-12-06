@@ -1,0 +1,93 @@
+// v3 SaaS 服务端入口(云服务器 / Node)
+//
+// 启动顺序: 读配置 → 打开 SQLite(全新库先铺 schema.sql) → initDB(建管理员)
+//          → ensureSchema(增量迁移) → 预热运营配置 → 监听 HTTP → 启动每分钟补推定时器
+//
+// 环境变量(见 .env.example):
+//   PORT / HOST            监听地址,默认 0.0.0.0:7777
+//   BASE_URL               站点对外地址
+//   JWT_SECRET / ENCRYPT_KEY / ADMIN_PASSWORD / ADMIN_USERNAME
+//   INGEST_SECRET          收信入口 HMAC 密钥(为空则关闭 /api/ingest/email)
+//   DATA_DIR / STATIC_DIR  数据目录 / 静态资源目录,默认 ./data 与 ./static
+import worker from '../src/index';
+import { initDB, ensureSchema } from '../src/db';
+import { getAppConfig, saveAppConfig } from '../src/appconfig';
+import { createEnv, loadServerConfig } from './runtime';
+import { startHttp } from './http';
+import { setDnsResolver, setSelfAddresses } from '../src/safeurl';
+import { lookup } from 'node:dns/promises';
+import { networkInterfaces } from 'node:os';
+
+// 出站 URL 校验需要真实 DNS 解析(防 SSRF);把本机所有网卡地址与站点自身域名也列为「不可回调」
+function installOutboundGuard(baseUrl: string): void {
+  const self = new Set<string>();
+  try {
+    for (const list of Object.values(networkInterfaces())) {
+      for (const ni of list || []) if (ni && ni.address) self.add(ni.address);
+    }
+  } catch { /* ignore */ }
+  try { self.add(new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '')); } catch { /* ignore */ }
+  setSelfAddresses([...self]);
+  // 返回该域名解析出的全部地址;是否属于内网由 src/safeurl.ts 逐个判定
+  setDnsResolver(async (host) => {
+    const rows = await lookup(host, { all: true, verbatim: true });
+    return rows.map(r => r.address);
+  });
+}
+
+const CRON_INTERVAL_MS = 60_000;
+
+async function main(): Promise<void> {
+  const rootDir = (process.env.APP_ROOT || process.cwd()).replace(/[\\/]+$/, '');
+  const cfg = loadServerConfig(rootDir);
+  const { env, dbFile, fresh } = createEnv(cfg);
+  installOutboundGuard(cfg.baseUrl);
+
+  await initDB(env);
+  await ensureSchema(env);
+
+  // 运营配置: 首次启动且管理员还没配置收信参数时,用 .env 的值做种子,
+  // 之后一切以后台为准(.env 里的旧值不再生效)。
+  const config = await getAppConfig(env);
+  const mail = config.mail;
+  const seedPatch = {
+    forward_address: mail.forward_address || cfg.seed.forward_address,
+    recv_domain: mail.recv_domain || cfg.seed.recv_domain,
+    catchall_account_id: mail.catchall_account_id || cfg.seed.catchall_account_id,
+  };
+  if (JSON.stringify(seedPatch) !== JSON.stringify(mail)) {
+    await saveAppConfig(env, { ...config, mail: { ...mail, ...seedPatch } });
+  }
+
+  const server = startHttp(worker, env, { port: cfg.port, host: cfg.host, maxBodyBytes: cfg.maxBodyBytes });
+
+  // 每分钟补推: 与 Workers 的 cron 触发器等价(实时推送在收信入口里完成,这里只兜底)
+  const timer = setInterval((): void => {
+    worker.scheduled({} as ScheduledEvent, env, {
+      waitUntil(p: Promise<unknown>) { p.catch(e => console.error('[cron]', e)); },
+      passThroughOnException() { /* noop */ },
+    } as unknown as ExecutionContext).catch(e => console.error('[cron] scheduled error:', e));
+  }, CRON_INTERVAL_MS);
+  // HTTP 服务本身会让进程保活;定时器不占用事件循环,方便收到信号后干净退出
+  (timer as unknown as { unref?: () => void }).unref?.();
+
+  console.log(`[boot] mail-alias v3 已启动`);
+  console.log(`[boot]   站点地址   ${cfg.baseUrl}`);
+  console.log(`[boot]   数据库     ${dbFile}${fresh ? '(全新)' : ''}`);
+  console.log(`[boot]   收信入口   ${cfg.ingestSecret ? '已开启(HMAC)' : '未配置 INGEST_SECRET,已关闭'}`);
+
+  const shutdown = (signal: string) => {
+    console.log(`[boot] 收到 ${signal},正在停止…`);
+    clearInterval(timer);
+    server.close(() => process.exit(0));
+    // 兜底: 5 秒内没关完就直接退出,避免 systemd 等待超时强杀
+    setTimeout(() => process.exit(0), 5000);
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+main().catch(e => {
+  console.error('[boot] 启动失败:', (e as Error).message || e);
+  process.exit(1);
+});

@@ -13,6 +13,8 @@ import type { Env, Email, Webhook } from './types';
 import { hmacSha256, nowISO, htmlToText } from './utils';
 import { getWebhooksForAccount, logWebhookDelivery, getMailAccountById, listAliasAddressesForPush } from './db';
 import { fetchEmails } from './emailService';
+import { peekAppConfig } from './appconfig';
+import { checkOutboundUrl } from './safeurl';
 
 // 推送载荷标准格式
 export interface WebhookPayload {
@@ -124,8 +126,8 @@ export async function pollAndPush(env: Env, accountId: string): Promise<{ pushed
       if (!marks[i]) { newEmails.push(filtered[i]); newKeys.push(dedupKeys[i]); }
     }
     if (newKeys.length) {
-      // 标记已推送,TTL 1小时(失败不重试,由 cron 下次轮询补推)
-      await Promise.all(newKeys.map(k => env.KV.put(k, '1', { expirationTtl: 3600 }).catch(() => undefined)));
+      // 标记已推送;去重窗口由管理员配置(默认 1 小时;失败不重试,由 cron 下次轮询补推)
+      await Promise.all(newKeys.map(k => env.KV.put(k, '1', { expirationTtl: peekAppConfig(env).webhook.dedup_ttl_seconds }).catch(() => undefined)));
     }
 
     if (newEmails.length === 0) continue;
@@ -188,9 +190,16 @@ async function sleep(ms: number): Promise<void> {
 async function sendOnce(
   env: Env, webhook: Webhook, body: string, headers: Record<string, string>
 ): Promise<boolean> {
-  // 10 秒超时 (第三方平台可能稍慢)
+  // 推送前再校验一次: 域名可能在创建订阅之后才被改解析到内网(DNS rebinding),
+  // 创建时查过不代表现在安全。被拦截的推送也落一条投递记录,方便管理员排查。
+  const unsafe = await checkOutboundUrl(webhook.url);
+  if (unsafe) {
+    await logWebhookDelivery(env, webhook.id, body, 0, `[已拦截] ${unsafe}`, false);
+    return false;
+  }
+  // 超时由管理员配置(默认 10 秒;第三方平台可能稍慢)
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
+  const timeout = setTimeout(() => controller.abort(), peekAppConfig(env).webhook.timeout_ms);
   let success = false;
   let status = 0;
   let responseText = '';

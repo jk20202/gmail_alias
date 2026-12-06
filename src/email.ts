@@ -19,6 +19,7 @@ import type { Env, EmailRow } from './types';
 import { insertEmail, getMailAccountById } from './db';
 import { extractPlainText } from './emailParse';
 import { pollAndPush } from './webhook';
+import { peekAppConfig } from './appconfig';
 
 // 候选收件人所在头,按优先级从高到低。
 // 注意: 信封收件人 message.to 不在这里 —— 它等于我们的专属转发地址,
@@ -220,8 +221,10 @@ export async function emailHandler(
       message.setReject('Empty message');
       return null;
     }
-    if (message.rawSize > 25 * 1024 * 1024) {
-      message.setReject('Message too large (max 25 MiB)');
+    // v3: 单封上限由管理员配置(默认 25 MiB)
+    const maxBytes = Math.max(1, peekAppConfig(env).mail.raw_max_mb) * 1024 * 1024;
+    if (message.rawSize > maxBytes) {
+      message.setReject(`Message too large (max ${maxBytes} bytes)`);
       return null;
     }
 

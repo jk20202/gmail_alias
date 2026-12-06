@@ -1,13 +1,20 @@
 // 所有 HTTP 路由处理 - 按模块分组,每个函数接收 ctx 返回 Response
-import type { Env, SafeUser, FetchParams, Email } from './types';
+import type { Env, SafeUser, FetchParams, Email, AccessPolicy } from './types';
 import * as db from './db';
 import {
   buildAuthURL, handleOAuthCallback, checkAccountAuthStatus, startDeviceFlow, pollDeviceFlow,
   startGoogleDeviceFlow, pollGoogleDeviceFlow, getGoogleCreds, saveGoogleCreds, googleConfigStatus,
 } from './oauth';
 import { fetchEmails, markEmailsRead, markEmailsReadBySender, toEmail } from './emailService';
-import { sha256, randomLabel } from './utils';
+import { sha256, randomLabel, nowISO } from './utils';
 import { pollAndPush, sendTestEvent } from './webhook';
+import {
+  getAppConfig, saveAppConfig, applyConfigPatch, peekAppConfig, planLimitsFor, aliasTtlMs,
+  canSetAccessPolicy, getPlanState, CONFIG_FIELD_SPECS, ACCESS_POLICY_LABEL,
+  isAccessPolicy, DEFAULT_APP_CONFIG, publicAppConfig,
+} from './appconfig';
+import { authorizeMailAccount, canReadEmail, RESOURCE_UNAVAILABLE_MSG } from './authz';
+import { checkOutboundUrl } from './safeurl';
 
 // 路由上下文
 export interface Ctx {
@@ -42,6 +49,9 @@ async function requireSession(ctx: Ctx): Promise<SafeUser> {
     active_alias_count: 0,
     created_at: basic.created_at,
     last_login: basic.last_login || null,
+    plan: basic.plan,
+    plan_expires_at: basic.plan_expires_at,
+    plan_active: basic.plan_active,
   };
 }
 
@@ -277,14 +287,41 @@ export async function adminListAllAccounts(ctx: Ctx): Promise<Response> {
   return ok(await db.adminListAllAccounts(ctx.env));
 }
 
+// 管理员: 修改任意邮箱的访问策略(三态)。兼容旧前端的 is_public 入参。
 export async function adminUpdateAccount(ctx: Ctx): Promise<Response> {
   const admin = await requireAdmin(ctx);
   // /api/admin/mail_accounts/{id}
   const id = ctx.url.pathname.split('/').pop()!;
-  const { is_public } = ctx.body;
-  await db.adminUpdateMailAccount(ctx.env, id, is_public);
-  await db.addLog(ctx.env, admin.id, admin.username, '', 'admin_update_account', `修改了邮箱 ${id}`);
-  return ok(null);
+  const access = parseAccessInput(ctx.body);
+  if (!access) return fail('缺少访问策略');
+  await db.adminUpdateMailAccount(ctx.env, id, undefined, access);
+  const acct = await db.adminListAllAccounts(ctx.env);
+  const target = acct.find(a => a.id === id);
+  await db.addLog(ctx.env, admin.id, admin.username, target?.email || id, 'admin_update_account', `访问策略改为「${ACCESS_POLICY_LABEL[access]}」`);
+  return ok({ id, access });
+}
+
+// v3: 管理员设置用户套餐(「我可自定义设置某个用户是否需要付费订阅」)
+// PUT /api/admin/users/:id/plan  { plan: 'free'|'pro', expires_at: ISO | null }
+export async function adminSetUserPlan(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const userId = ctx.url.pathname.split('/')[4];
+  const plan = ctx.body?.plan;
+  if (plan !== 'free' && plan !== 'pro') return fail('套餐只能是 free 或 pro');
+  let expiresAt: string | null = null;
+  if (plan === 'pro' && ctx.body?.expires_at) {
+    const t = new Date(String(ctx.body.expires_at)).getTime();
+    if (Number.isNaN(t)) return fail('到期时间格式无效');
+    expiresAt = new Date(t).toISOString();
+  }
+  const target = await db.getUserById(ctx.env, userId);
+  if (!target) return fail('用户不存在', 404);
+  const user = await db.setUserPlan(ctx.env, userId, plan, expiresAt);
+  await db.addLog(
+    ctx.env, admin.id, admin.username, target.username, 'set_plan',
+    `套餐设为 ${plan === 'pro' ? '订阅版' : '免费版'}${expiresAt ? '(至 ' + expiresAt + ')' : plan === 'pro' ? '(不过期)' : ''}`,
+  );
+  return ok(user);
 }
 
 export async function adminDeleteAccount(ctx: Ctx): Promise<Response> {
@@ -417,13 +454,31 @@ export async function adminSaveOAuthConfig(ctx: Ctx): Promise<Response> {
   return ok(await googleConfigStatus(ctx.env));
 }
 
-// ============ 多别名 (每用户最多 5 个同时生效) ============
+// ============ 多别名 (数量上限 / 有效期按用户套餐,数值来自管理员后台配置) ============
+// 所有别名接口统一附带这份套餐视图,前端展示上限、倒计时都用它,不要再读写死常量。
+async function planView(ctx: Ctx, userId: string) {
+  const [limits, state] = await Promise.all([planLimitsFor(ctx.env, userId), getPlanState(ctx.env, userId)]);
+  return {
+    plan: state.plan,
+    plan_label: limits.label,
+    plan_expires_at: state.expires_at,
+    plan_active: state.active,
+    max: limits.max_active_aliases,
+    ttl_ms: aliasTtlMs(limits),
+    alias_renewable: limits.alias_renewable,
+    max_mail_accounts: limits.max_mail_accounts,
+    max_domains: limits.max_domains,
+    max_webhooks: limits.max_webhooks,
+    // 前端「该邮箱是否支持别名」徽章要用,随套餐视图一起下发,避免前端写死域名清单
+    unsupported_domains: peekAppConfig(ctx.env).alias.unsupported_domains.slice(),
+  };
+}
+
 export async function aliasLimits(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
-  const active = await db.listActiveAliases(ctx.env, user.id);
+  const [active, plan] = await Promise.all([db.listActiveAliases(ctx.env, user.id), planView(ctx, user.id)]);
   return ok({
-    max: db.MAX_ACTIVE_ALIASES,
-    ttl_ms: db.ALIAS_TTL_MS,
+    ...plan,
     history_keep: db.ALIAS_HISTORY_KEEP,
     history_page_size: db.ALIAS_HISTORY_PAGE_SIZE,
     active_count: active.length,
@@ -432,12 +487,8 @@ export async function aliasLimits(ctx: Ctx): Promise<Response> {
 
 export async function aliasListActive(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
-  const list = await db.listActiveAliases(ctx.env, user.id);
-  return ok({
-    list,
-    max: db.MAX_ACTIVE_ALIASES,
-    ttl_ms: db.ALIAS_TTL_MS,
-  });
+  const [list, plan] = await Promise.all([db.listActiveAliases(ctx.env, user.id), planView(ctx, user.id)]);
+  return ok({ list, ...plan });
 }
 
 export async function aliasCreate(ctx: Ctx): Promise<Response> {
@@ -445,6 +496,12 @@ export async function aliasCreate(ctx: Ctx): Promise<Response> {
   const { mail_account_id, label } = ctx.body || {};
   if (!mail_account_id) return fail('请选择主邮箱');
   if (!label || !String(label).trim()) return fail('别名标签不能为空');
+  // v3: 标签长度范围由管理员配置
+  const cfg = peekAppConfig(ctx.env).alias;
+  const labelStr = String(label).trim();
+  if (labelStr.length < cfg.label_min_len || labelStr.length > cfg.label_max_len) {
+    return fail(`别名标签长度需在 ${cfg.label_min_len}-${cfg.label_max_len} 个字符之间`);
+  }
 
   // v2: 只有开启「支持别名」的邮箱才能派生别名地址。
   // 该开关默认关闭 —— 关闭时此邮箱只能被直接选中收信,不能生成别名。
@@ -466,9 +523,10 @@ export async function aliasHistory(ctx: Ctx): Promise<Response> {
   const pageSize = parseInt(ctx.url.searchParams.get('page_size') || String(db.ALIAS_HISTORY_PAGE_SIZE), 10);
   const keyword = ctx.url.searchParams.get('keyword') || '';
   const result = await db.listAliasHistory(ctx.env, user.id, keyword, page, pageSize);
+  const plan = await planView(ctx, user.id);
   return ok({
     ...result,
-    max: db.MAX_ACTIVE_ALIASES,
+    max: plan.max,
     history_keep: db.ALIAS_HISTORY_KEEP,
   });
 }
@@ -594,13 +652,38 @@ export async function accountDeviceStatus(ctx: Ctx): Promise<Response> {
 
 // 用户自助切换自己邮箱的公开状态 (是否允许其他用户使用该邮箱)
 // 路径 /api/account/mail_accounts/:id/public
+// 解析「访问策略」入参: 优先 body.access(三态),兼容旧的 body.is_public(布尔)。
+// 返回 undefined 表示请求里没带策略字段。
+function parseAccessInput(body: any): AccessPolicy | undefined {
+  if (body && body.access !== undefined) {
+    const v = String(body.access);
+    if (!isAccessPolicy(v)) throw new HTTPError(400, '无效的访问策略');
+    return v;
+  }
+  if (body && body.is_public !== undefined) return body.is_public ? 'public' : 'private';
+  return undefined;
+}
+
+// 普通用户改自己邮箱的策略: 必须是本人邮箱 + 有权限设成该策略
+async function selfAccessUpdate(ctx: Ctx, userId: string, accountId: string): Promise<AccessPolicy | undefined> {
+  const access = parseAccessInput(ctx.body);
+  if (access === undefined) return undefined;
+  const own = await db.listMailAccounts(ctx.env, userId);
+  if (!own.some(a => a.id === accountId)) throw new HTTPError(403, '只能修改自己的邮箱');
+  if (!(await canSetAccessPolicy(ctx.env, userId, access))) {
+    throw new HTTPError(403, '当前套餐或系统设置不允许设为「' + ACCESS_POLICY_LABEL[access] + '」');
+  }
+  await db.updateMailAccount(ctx.env, userId, accountId, undefined, access);
+  return access;
+}
+
 export async function accountTogglePublic(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
   const id = ctx.url.pathname.split('/').slice(-2, -1)[0];
-  const { is_public } = ctx.body;
-  await db.updateMailAccount(ctx.env, user.id, id, is_public);
-  await db.addLog(ctx.env, user.id, user.username, '', 'toggle_public', `邮箱 ${id} 公开状态改为 ${is_public}`);
-  return ok(null);
+  const access = await selfAccessUpdate(ctx, user.id, id);
+  if (access === undefined) return fail('缺少访问策略');
+  await db.addLog(ctx.env, user.id, user.username, id, 'set_access', `邮箱访问策略改为「${ACCESS_POLICY_LABEL[access]}」`);
+  return ok({ id, access });
 }
 
 // 更新自己邮箱的「别名规则模板 / 备注」配置(不涉及重新授权)
@@ -609,21 +692,22 @@ export async function accountUpdateMailAccount(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
   const id = ctx.url.pathname.split('/').slice(-1)[0];
   // 越权防护:校验邮箱归属(自己的)
-  const account = await db.getMailAccountRaw(ctx.env, user.id, id);
-  if (!account) return fail('无权操作该邮箱', 403);
+  const own = await db.listMailAccounts(ctx.env, user.id);
+  if (!own.some(a => a.id === id)) return fail('无权操作该邮箱', 403);
   const body = ctx.body || {};
   const aliasTemplate = typeof body.alias_template === 'string' ? body.alias_template.trim() : undefined;
   const notes = typeof body.notes === 'string' ? body.notes.trim() : undefined;
-  // v2: 别名开关(是否允许为该邮箱生成别名) + 是否公开共享
+  // v2: 别名开关(是否允许为该邮箱生成别名)
   const supportsAlias = typeof body.supports_alias === 'boolean' ? body.supports_alias : undefined;
-  const isPublic = typeof body.is_public === 'boolean' ? body.is_public : undefined;
-  if (aliasTemplate === undefined && notes === undefined
-      && supportsAlias === undefined && isPublic === undefined) {
+  // v3: 访问策略(三态) —— 与其它字段分开走,因为它要过权限校验
+  const hasAccessField = body.access !== undefined || body.is_public !== undefined;
+  if (aliasTemplate === undefined && notes === undefined && supportsAlias === undefined && !hasAccessField) {
     return fail('没有需要更新的字段');
   }
+  if (hasAccessField) await selfAccessUpdate(ctx, user.id, id);
   try {
     await db.updateForwardAccountConfig(ctx.env, user.id, id, {
-      aliasTemplate, notes, supportsAlias, isPublic,
+      aliasTemplate, notes, supportsAlias,
     });
   } catch (e) {
     return fail((e as Error).message || '更新失败');
@@ -638,7 +722,7 @@ export async function webEmailProbe(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
   const addr = String(ctx.body?.addr || '').trim();
   if (!addr) return fail('缺少 addr');
-  const r = await db.probeRecipient(ctx.env, addr);
+  const r = await db.probeRecipient(ctx.env, addr, { id: user.id, is_admin: user.is_admin });
   return ok({
     ...r,
     recv_domain: (ctx.env.RECV_DOMAIN || '').trim() || '(未配置)',
@@ -648,15 +732,11 @@ export async function webEmailProbe(ctx: Ctx): Promise<Response> {
   });
 }
 
-// 收信诊断:列出最近到达 Worker 但没匹配到任何邮箱的收件(仅管理员)。
-// 只要这里有记录,就证明 Cloudflare Email Routing 与路由规则都已经生效。
+// 收信诊断:列出最近到达服务器但没匹配到任何邮箱的收件。**仅管理员**。
+// v2 这里刻意不限制管理员(单人使用时方便自查),但多租户下记录里有别人的收件地址、
+// 发件人和主题,普通用户不能看 —— 需要自查「转发通没通」请用上面的收信自检接口。
 export async function webEmailUnmatched(ctx: Ctx): Promise<Response> {
-  const user = await requireSession(ctx);
-  // 说明:这里刻意不限制为管理员 —— 收信诊断的核心用途就是排查「转发到底通没通」,
-  // 普通用户(往往就是唯一使用者)必须能自己看到。记录只含头字段,不含正文。
-  // 若部署在多人共用环境且不希望互相看到收件地址,可把下一行注释取消。
-  // if (!user.is_admin) return fail('仅管理员可查看收信诊断', 403);
-  void user;
+  await requireAdmin(ctx);
   const limit = Math.min(parseInt(String(ctx.body?.limit || '20'), 10) || 20, 100);
   const list = await db.listUnmatchedEmails(ctx.env, limit);
   return ok({ list, total: list.length });
@@ -698,7 +778,10 @@ export async function accountBindImap(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
   const body = ctx.body || {};
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-  const isPublic = body.is_public === true;
+  // 访问策略(三态): 未传时取管理员配置的默认策略
+  let access: AccessPolicy;
+  try { access = parseAccessInput(body) ?? peekAppConfig(ctx.env).resources.mailbox_default_access; }
+  catch (e) { return fail((e as Error).message); }
   // 是否支持别名: 默认 false —— 关闭时该邮箱只能被直接选中,不能生成别名;
   // 开启后才允许按 alias_template 生成别名(如 Gmail 的 jk+ui@gmail.com 加号别名)。
   const supportsAlias = body.supports_alias === true;
@@ -712,19 +795,36 @@ export async function accountBindImap(ctx: Ctx): Promise<Response> {
   const dup = await db.getMailAccountByUserAndEmail(ctx.env, user.id, 'forward', email);
   if (dup) return fail('该邮箱已绑定,请勿重复添加');
 
+  // v3 套餐限制: 可托管主邮箱数(0 = 不限)
+  const limits = await planLimitsFor(ctx.env, user.id);
+  const owned = await db.countMailAccountsOfUser(ctx.env, user.id);
+  if (limits.max_mail_accounts > 0 && owned >= limits.max_mail_accounts) {
+    return fail(`当前套餐最多托管 ${limits.max_mail_accounts} 个主邮箱`);
+  }
+  // 把邮箱开放给别人(公开免费 / 仅订阅用户)需要套餐与系统设置都允许。
+  // 用户主动选了不开放的策略 → 明确拒绝;只是默认策略不适用 → 退回「仅自己」。
+  const explicitAccess = parseAccessInput(body);
+  if (!(await canSetAccessPolicy(ctx.env, user.id, access))) {
+    if (explicitAccess !== undefined) {
+      return fail(`当前套餐或系统设置不允许设为「${ACCESS_POLICY_LABEL[access]}」`, 403);
+    }
+    access = 'private';
+  }
+
   const { id, forward_address } = await db.addForwardAccount(ctx.env, user.id, email, {
-    isPublic,
+    access,
     supportsAlias,
     aliasTemplate: aliasTemplate || null,
     notes: notes || null,
   });
   await db.addLog(
     ctx.env, user.id, user.username, email, 'bind_mailbox',
-    `绑定了邮箱 ${email}`,
+    `绑定了邮箱 ${email}(访问策略: ${ACCESS_POLICY_LABEL[access]})`,
   );
   return ok({
-    id, provider: 'forward', email,
+    id, provider: 'forward', email, access,
     supports_alias: supportsAlias,
+    forward_address,
   });
 }
 
@@ -732,6 +832,21 @@ export async function accountAvailableAccounts(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
   const accounts = await db.listAvailableAccounts(ctx.env, user.id);
   return ok(accounts);
+}
+
+// v3: 按地址查找邮箱(按需校验)。用于「仅订阅用户」的邮箱 —— 它们不出现在列表里,
+// 用户输入地址后在这里换回一个可用的邮箱 id。
+// 无权限与不存在返回同一句话,不暴露该邮箱是否存在。
+export async function accountLookupMailbox(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const email = String(ctx.body?.email || '').trim().toLowerCase();
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail(RESOURCE_UNAVAILABLE_MSG, 404);
+  const row = await ctx.env.DB.prepare('SELECT id, email FROM mail_accounts WHERE lower(email) = ?')
+    .bind(email).first<{ id: string; email: string }>();
+  if (!row) return fail(RESOURCE_UNAVAILABLE_MSG, 404);
+  const d = await authorizeMailAccount(ctx.env, user.id, row.id);
+  if (!d.ok) return fail(RESOURCE_UNAVAILABLE_MSG, 404);
+  return ok({ id: row.id, email: row.email, is_own: d.is_own, access: d.access });
 }
 
 // ============ 别名 ============
@@ -777,10 +892,19 @@ export async function apiFetchEmails(ctx: Ctx): Promise<Response> {
   const params: FetchParams = { limit: 50, ...ctx.body };
   if (!params.to) return fail('API调用必须指定to查询邮箱');
 
-  // 反查可用的邮箱账号(含公开)
+  // 反查可用的邮箱账号(自己的 + 公开免费的)
   const available = await db.listAvailableAccounts(ctx.env, user.id);
   const account = resolveAccountByTo({ ...user, mail_accounts: available } as SafeUser, params.to);
   if (!account) return fail(`未找到 ${params.to} 对应的邮箱或无权使用`);
+
+  // v3 权限收口: 别人的邮箱(公开共享)只能按「自己的别名」查,不能拿主邮箱地址整箱拉取。
+  if (!(account as unknown as { is_own?: boolean }).is_own) {
+    const aliasRow = await ctx.env.DB.prepare(
+      "SELECT id FROM user_aliases WHERE user_id = ? AND lower(full) = ? AND status <> 'archived'"
+    ).bind(user.id, String(params.to).trim().toLowerCase()).first<{ id: string }>();
+    if (!aliasRow) return fail(`未找到 ${params.to} 对应的邮箱或无权使用`);
+    params.alias_id = aliasRow.id;
+  }
 
   try {
     const emails = await fetchEmails(ctx.env, account.id, params);
@@ -846,7 +970,7 @@ export async function webFetchEmails(ctx: Ctx): Promise<Response> {
 
   const activeAliases = await db.listActiveAliases(ctx.env, user.id);
 
-  interface Target { accountId: string; to?: string; aliasId?: string; aliasFull?: string; aliasCreated?: string; }
+  interface Target { accountId: string; to?: string; aliasId?: string; aliasFull?: string; aliasCreated?: string; isOwn?: boolean; }
   let targets: Target[] = [];
   let scopeLabel = '';
   let aliasCreatedAt: string | undefined;
@@ -892,23 +1016,37 @@ export async function webFetchEmails(ctx: Ctx): Promise<Response> {
   // 不再实时连 IMAP / 调 Gmail API,因此不会再触发免费套餐的 CPU 超限(error 1102),
   // 也不再依赖任何 OAuth 授权。
   //
-  // 权限分离:只能查询「属于自己的邮箱」或「已被公开共享的邮箱」。
+  // 权限分离:只能查询「属于自己的邮箱」或「自己有权使用的邮箱」。
   // 管理员可查询任意邮箱(便于帮用户排查)。
   let targetIds: string[];
+  let sharedAccountIds: string[] = [];
+  let aliasIdsForShared: string[] = [];
   if (user.is_admin) {
-    targetIds = targets.map(t => t.accountId);
+    targetIds = [...new Set(targets.map(t => t.accountId))];
   } else {
-    const available = await db.listAvailableAccounts(ctx.env, user.id);
-    const allowedIds = new Set(available.map(a => a.id));
-    targetIds = targets.map(t => t.accountId).filter(id => allowedIds.has(id));
-    if (targetIds.length === 0) {
-      return fail('暂无可用邮箱,请先绑定邮箱(或该邮箱未对你公开共享)');
+    // 逐个目标过统一鉴权入口(自己的 / 公开免费 / 订阅生效时的「仅订阅用户」)
+    const allowed: Target[] = [];
+    for (const t of targets) {
+      const d = await authorizeMailAccount(ctx.env, user.id, t.accountId);
+      if (d.ok) allowed.push({ ...t, isOwn: d.is_own });
     }
+    // v3 权限收口: 别人的邮箱只能看「投递到自己别名」的邮件,不能整箱看
+    const visible = allowed.filter(t => t.isOwn || t.aliasId);
+    if (visible.length === 0) {
+      return fail(allowed.length === 0
+        ? '暂无可用邮箱,请先绑定邮箱(或该邮箱未对你开放)'
+        : '他人的邮箱只能查看投递到自己别名下的邮件,不能整箱查看');
+    }
+    targetIds = [...new Set(visible.map(t => t.accountId))];
+    sharedAccountIds = [...new Set(visible.filter(t => !t.isOwn).map(t => t.accountId))];
+    aliasIdsForShared = await db.listAliasIdsOnAccounts(ctx.env, user.id, sharedAccountIds);
   }
 
   const { rows, total } = await db.listEmails(ctx.env, {
     accountIds: targetIds,
     aliasId: params.alias_id,
+    sharedAccountIds,
+    aliasIdsForShared,
     q,
     startTime: params.start_time,
     endTime: params.end_time,
@@ -976,14 +1114,21 @@ export async function webMarkRead(ctx: Ctx): Promise<Response> {
     accountId = rawUser.alias.mail_account_id;
   }
   if (!accountId) return fail('请选择邮箱');
-  // 越权防护
-  const account = await db.getMailAccountRaw(ctx.env, user.id, accountId);
-  if (!account) return fail('无权操作该邮箱', 403);
+  // 越权防护: 必须是自己有权使用的邮箱
+  const d = await authorizeMailAccount(ctx.env, user.id, accountId);
+  if (!d.ok) return fail('无权操作该邮箱', 403);
 
   try {
     // v2: 优先按邮件 id 批量标记(列表里直接带 id);
     // 未传 ids 时退回按「发件人 + 主题」匹配,兼容旧调用方式。
-    const ids: string[] = Array.isArray(ctx.body?.ids) ? ctx.body.ids.map(String) : [];
+    let ids: string[] = Array.isArray(ctx.body?.ids) ? ctx.body.ids.map(String) : [];
+    // v3 权限收口: 别人的邮箱里只能标记「投递到自己别名」的邮件;
+    // 按发件人+主题的模糊匹配会动到别人的邮件,非本人邮箱一律不允许。
+    if (!d.is_own && !user.is_admin) {
+      ids = await db.filterEmailIdsByAliasOwner(ctx.env, user.id, ids);
+      const count = await markEmailsRead(ctx.env, accountId, ids);
+      return ok({ marked: count });
+    }
     const count = ids.length
       ? await markEmailsRead(ctx.env, accountId, ids)
       : await markEmailsReadBySender(ctx.env, accountId, sender, subject);
@@ -1002,9 +1147,8 @@ export async function webEmailDetail(ctx: Ctx): Promise<Response> {
   if (!id) return fail('缺少邮件 id');
   const row = await db.getEmailRow(ctx.env, String(id));
   if (!row) return fail('邮件不存在', 404);
-  // 越权防护:该邮件所属邮箱必须是自己的或已公开共享的
-  const account = await db.getMailAccountRaw(ctx.env, user.id, row.account_id);
-  if (!account) return fail('无权查看该邮件', 403);
+  // v3 权限收口: 邮箱归属者 / 管理员可读;他人只能读投递到自己别名的邮件
+  if (!(await canReadEmail(ctx.env, user, row))) return fail('无权查看该邮件', 403);
   // 正文/附件不入库,返回 raw 下载地址;前端用 postal-mime 在浏览器解析,
   // 这样 Worker 完全不做 MIME 解析,不会触碰免费套餐 10ms CPU 上限。
   return ok({ email: toEmail(row) });
@@ -1018,10 +1162,8 @@ export async function webEmailRaw(ctx: Ctx): Promise<Response> {
   if (!id) return fail('缺少邮件 id');
   const row = await db.getEmailRow(ctx.env, String(id));
   if (!row) return fail('邮件不存在', 404);
-  if (!user.is_admin) {
-    const account = await db.getMailAccountRaw(ctx.env, user.id, row.account_id);
-    if (!account) return fail('无权查看该邮件', 403);
-  }
+  // v3 权限收口: 只能下载「自己的邮箱」或「投递到自己别名」的邮件
+  if (!(await canReadEmail(ctx.env, user, row))) return fail('无权查看该邮件', 403);
   if (!row.raw_key) return fail('该邮件未保存原始内容', 404);
   const obj = await ctx.env.EMAIL_RAW.get(row.raw_key);
   if (!obj) return fail('原始邮件已丢失', 404);
@@ -1102,6 +1244,12 @@ export async function webhookCreate(ctx: Ctx): Promise<Response> {
   if (!url) return fail('请填写回调 URL');
   if (!/^https?:\/\//.test(url)) return fail('URL 必须以 http(s):// 开头');
   if (!events) return fail('请选择订阅事件');
+  // v3 套餐限制: Webhook 订阅数(0 = 不限)
+  const whLimits = await planLimitsFor(ctx.env, user.id);
+  const whCount = await db.countWebhooksOfUser(ctx.env, user.id);
+  if (whLimits.max_webhooks > 0 && whCount >= whLimits.max_webhooks) {
+    return fail(`当前套餐最多创建 ${whLimits.max_webhooks} 个 Webhook 订阅`);
+  }
   const fmt = ['card', 'markdown', 'text', 'json'].indexOf(String(format || 'card')) >= 0
     ? String(format || 'card') : 'card';
   // 校验每个 target
@@ -1130,7 +1278,9 @@ export async function webhookCreate(ctx: Ctx): Promise<Response> {
   if (!validTargets.length) return fail('请至少选择一个有效的监听邮箱');
 
   // SSRF 防护:拒绝内网/元数据地址
-  if (isPrivateOrUnsafeUrl(url)) return fail('不允许的回调地址');
+  // SSRF 防护(语法 + DNS 解析): 云服务器上必须挡住内网 / 元数据地址,详见 src/safeurl.ts
+  const unsafe = await checkOutboundUrl(url);
+  if (unsafe) return fail(unsafe);
 
   const id = await db.createWebhookWithTargets(ctx.env, user.id, {
     url, secret: secret || null, events, format: fmt,
@@ -1157,7 +1307,8 @@ export async function webhookUpdate(ctx: Ctx): Promise<Response> {
   } = {};
   if (typeof body.url === 'string') {
     if (!/^https?:\/\//.test(body.url)) return fail('URL 必须以 http(s):// 开头');
-    if (isPrivateOrUnsafeUrl(body.url)) return fail('不允许的回调地址');
+    const unsafe = await checkOutboundUrl(body.url);
+    if (unsafe) return fail(unsafe);
     opts.url = body.url;
   }
   if (typeof body.secret === 'string') opts.secret = body.secret || null;
@@ -1211,33 +1362,6 @@ export async function webhookDeliveries(ctx: Ctx): Promise<Response> {
 
 // SSRF 防护:拦截内网 IP 和云元数据地址
 // 放行常见第三方推送平台域名(飞书/钉钉/企业微信/Slack/Discord 等),便于直接推送
-function isPrivateOrUnsafeUrl(url: string): boolean {
-  try {
-    const u = new URL(url);
-    const host = u.hostname.toLowerCase();
-    // 白名单:允许的第三方推送平台
-    const PUSH_WHITELIST = [
-      'open.feishu.cn',           // 飞书机器人
-      'oapi.dingtalk.com',        // 钉钉机器人
-      'qyapi.weixin.qq.com',      // 企业微信机器人
-      'hooks.slack.com',          // Slack
-      'discord.com',              // Discord
-      'discordapp.com',
-    ];
-    if (PUSH_WHITELIST.some(d => host === d || host.endsWith('.' + d))) return false;
-    // 拒绝 localhost 和私有 IP 段
-    if (host === 'localhost' || host === '0.0.0.0') return true;
-    if (/^127\./.test(host)) return true;
-    if (/^10\./.test(host)) return true;
-    if (/^192\.168\./.test(host)) return true;
-    if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
-    if (/^169\.254\./.test(host)) return true;  // 云元数据
-    if (host.startsWith('::1') || host.startsWith('fc') || host.startsWith('fd')) return true;  // IPv6 内网
-    return false;
-  } catch {
-    return true;
-  }
-}
 
 export async function webhookDelete(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
@@ -1294,4 +1418,42 @@ export async function webhookPoll(ctx: Ctx): Promise<Response> {
   const result = await pollAndPush(ctx.env, accountId);
   await db.addLog(ctx.env, user.id, user.username, accountId, 'webhook_poll', `推送 ${result.pushed} 个`);
   return ok(result);
+}
+
+// ============ v3 SaaS: 运营配置中心(管理员热更新) ============
+// 读取: 返回 当前值 + 默认值 + 字段规范(前端据此自动生成表单,新增字段不用改前端)
+export async function adminGetAppConfig(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const [config, meta] = await Promise.all([
+    getAppConfig(ctx.env),
+    db.getSetting(ctx.env, 'app_config_updated_at'),
+  ]);
+  return ok({
+    config,
+    defaults: DEFAULT_APP_CONFIG,
+    fields: CONFIG_FIELD_SPECS,
+    policy_labels: ACCESS_POLICY_LABEL,
+    updated_at: meta || null,
+  });
+}
+
+// 保存: 整体校验,任一字段非法则全部不保存(避免出现半套配置)
+export async function adminUpdateAppConfig(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const current = await getAppConfig(ctx.env);
+  const patch = (ctx.body && (ctx.body.config !== undefined ? ctx.body.config : ctx.body)) || {};
+  const r = applyConfigPatch(current, patch);
+  if (!('config' in r)) return fail(r.error);
+  await saveAppConfig(ctx.env, r.config);
+  const now = nowISO();
+  await db.setSetting(ctx.env, 'app_config_updated_at', now);
+  if (r.changed.length) {
+    await db.addLog(ctx.env, admin.id, admin.username, '', 'update_app_config', `修改了 ${r.changed.length} 项配置: ${r.changed.join(', ')}`);
+  }
+  return ok({ config: r.config, changed: r.changed, updated_at: now });
+}
+
+// 未登录可读: 只出站首页定价 / 套餐对比要用的那部分(见 appconfig.publicAppConfig)
+export async function publicConfig(ctx: Ctx): Promise<Response> {
+  return ok(publicAppConfig(await getAppConfig(ctx.env)));
 }

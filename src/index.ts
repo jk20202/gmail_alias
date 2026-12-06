@@ -10,11 +10,15 @@ import { HTTPError, type Ctx } from './routes';
 import { getActiveWebhookAccountIds } from './db';
 import { pollAndPush } from './webhook';
 import { emailHandler, schedulePush } from './email';
+import { ingestEmail } from './ingest';
+
+// 请求体是原始字节的接口(不能走统一的 JSON 解析)
+const RAW_BODY_PATHS = new Set(['/api/ingest/email']);
 
 // CORS 头
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
@@ -60,6 +64,15 @@ const ROUTE_TABLE: RouteEntry[] = [
   buildRoute('POST', '/api/admin/emails/delete', routes.adminDeleteEmails),
   buildRoute('GET',  '/api/admin/settings',     routes.adminGetSettings),
   buildRoute('PUT',  '/api/admin/settings',     routes.adminUpdateSettings),
+  // v3 SaaS: 运营配置中心(管理员热更新) + 未登录可读的公开配置(首页定价用)
+  buildRoute('GET',  '/api/admin/app_config',   routes.adminGetAppConfig),
+  buildRoute('PUT',  '/api/admin/app_config',   routes.adminUpdateAppConfig),
+  buildRoute('GET',  '/api/public/config',      routes.publicConfig),
+  // v3 SaaS: 管理员设置用户套餐 / 按地址查找邮箱(订阅专属资源按需校验)
+  buildRoute('PUT',  '/api/admin/users/:id/plan', routes.adminSetUserPlan),
+  buildRoute('POST', '/api/account/mail_accounts/lookup', routes.accountLookupMailbox),
+  // v3 SaaS: 云服务器收信入口(HMAC 签名的原始 MIME)
+  buildRoute('POST', '/api/ingest/email',       ingestEmail),
   buildRoute('GET',  '/api/admin/mail_accounts',     routes.adminListAllAccounts),
   buildRoute('PUT',  '/api/admin/mail_accounts/:id', routes.adminUpdateAccount),
   buildRoute('DELETE', '/api/admin/mail_accounts/:id', routes.adminDeleteAccount),
@@ -154,8 +167,10 @@ export default {
     const route = matchRoute(req.method, pathname);
     if (route) {
       const ctx: Ctx = { env, req, url };
-      // 解析 body (非 GET/DELETE 时)
-      if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+      // 解析 body (非 GET/DELETE 时;原始字节接口跳过,由处理函数自己读)
+      const isJsonBody = (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH')
+        && !RAW_BODY_PATHS.has(pathname);
+      if (isJsonBody) {
         ctx.body = await parseBodySafe(req);
       }
       try {
