@@ -1450,6 +1450,14 @@ export async function deleteWebhook(env: Env, id: string, userId: string): Promi
   return r.meta.changes > 0;
 }
 
+// 旧 webhooks.mail_account_id 列只在 v2 迁移来的库里才有;新库没有。先探测再查,避免每封邮件 / 每分钟 cron 都抛「no such column」
+async function hasLegacyWebhookAccountColumn(env: Env): Promise<boolean> {
+  try {
+    const col = await env.DB.prepare("SELECT name FROM pragma_table_info('webhooks') WHERE name = 'mail_account_id'").first<{ name: string }>();
+    return !!col;
+  } catch { return false; }
+}
+
 // 给定账号 ID,找出所有活跃 webhook(含其 targets)。推送轮询用。
 // 主路径: webhook_targets JOIN; 兼容: 旧 webhooks.mail_account_id 列直接匹配。
 export async function getWebhooksForAccount(env: Env, accountId: string): Promise<Webhook[]> {
@@ -1464,7 +1472,7 @@ export async function getWebhooksForAccount(env: Env, accountId: string): Promis
   // 注意: 老库该列仍存在时,新订阅会同时命中两条路径(webhook_targets + 旧列),
   // 必须按 id 去重,否则同一封邮件会被重复推送两次。
   const seen = new Set(list.map(w => w.id));
-  try {
+  if (await hasLegacyWebhookAccountColumn(env)) try {
     const { results: leg } = await env.DB.prepare(
       `SELECT * FROM webhooks WHERE mail_account_id = ? AND is_active = 1`
     ).bind(accountId).all<WebhookRow>();
@@ -1526,12 +1534,7 @@ export async function getActiveWebhookAccountIds(env: Env): Promise<string[]> {
     for (const r of results || []) set.add(r.id);
   } catch {}
   // 旧 webhooks.mail_account_id 列只在 v2 迁移来的库里有;先探测列是否存在,避免每分钟 cron 都抛「no such column」
-  let hasLegacy = false;
-  try {
-    const col = await env.DB.prepare("SELECT name FROM pragma_table_info('webhooks') WHERE name = 'mail_account_id'").first<{ name: string }>();
-    hasLegacy = !!col;
-  } catch { hasLegacy = false; }
-  if (hasLegacy) {
+  if (await hasLegacyWebhookAccountColumn(env)) {
     try {
       const { results } = await env.DB.prepare(
         `SELECT DISTINCT mail_account_id AS id FROM webhooks WHERE is_active = 1 AND mail_account_id IS NOT NULL AND mail_account_id != ''`
