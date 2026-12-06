@@ -38,6 +38,9 @@ export interface ServerConfig {
   maxBodyBytes: number;
   // 首次启动时若管理员尚未在后台配置收信参数,用这几个 .env 值作为初始值
   seed: { forward_address: string; recv_domain: string; catchall_account_id: string };
+  // 内置 SMTP(仅入站):SMTP_PORT 为 0 表示不启动。注意 .env 的值不会导出到 process.env,
+  // 一律通过这里读取(否则 systemd 下 process.env.SMTP_* 永远为空,SMTP 静默不启动)
+  smtp: { port: number; host: string; hostname: string; tlsCert: string; tlsKey: string };
 }
 
 // ============ .env 读取(不依赖 dotenv) ============
@@ -94,6 +97,21 @@ export function loadServerConfig(rootDir: string, procEnv: Record<string, string
   }
 
   const maxBodyMb = Math.max(1, parseInt(get('MAX_BODY_MB') || '30', 10) || 30);
+  const smtpPort = parseInt(get('SMTP_PORT') || '0', 10);
+  const smtp = {
+    port: Number.isFinite(smtpPort) && smtpPort > 0 ? smtpPort : 0,
+    host: get('SMTP_HOST') || '0.0.0.0',
+    hostname: get('SMTP_HOSTNAME') || 'mx.' + new URL(baseUrl).hostname,
+    tlsCert: get('SMTP_TLS_CERT'),
+    tlsKey: get('SMTP_TLS_KEY'),
+  };
+  // 两项必须同时有才启用 STARTTLS,避免只填了一项在握手时才报错
+  if (!smtp.tlsCert || !smtp.tlsKey) { smtp.tlsCert = ''; smtp.tlsKey = ''; }
+  if (smtp.port > 0) {
+    for (const f of [smtp.tlsCert, smtp.tlsKey]) {
+      if (f && !fs.existsSync(f)) console.warn(`[boot] 警告: SMTP 证书文件不存在 ${f}(STARTTLS 暂不可用)`);
+    }
+  }
   return {
     rootDir,
     envPath,
@@ -108,6 +126,7 @@ export function loadServerConfig(rootDir: string, procEnv: Record<string, string
     adminPassword,
     ingestSecret: get('INGEST_SECRET'),
     maxBodyBytes: maxBodyMb * 1024 * 1024,
+    smtp,
     seed: {
       forward_address: get('UNIFIED_FORWARD_ADDRESS'),
       recv_domain: get('RECV_DOMAIN'),
@@ -172,7 +191,12 @@ class NodeD1 {
     let stmt = this.stmtCache.get(sql);
     if (!stmt) {
       try { stmt = this.db.prepare(sql); }
-      catch (e) { console.error('[db] prepare 失败:', (e as Error).message, '|', sql.slice(0, 300)); throw e; }
+      catch (e) {
+        const msg = (e as Error).message || '';
+        // 迁移里的 ALTER TABLE ADD COLUMN / CREATE INDEX IF NOT EXISTS 对已存在的列/索引报错是预期内的幂等行为,不算故障
+        if (!/duplicate column name|already exists/i.test(msg)) console.error('[db] prepare 失败:', msg, '|', sql.slice(0, 300));
+        throw e;
+      }
       if (this.stmtCache.size > 2000) this.stmtCache.clear();
       this.stmtCache.set(sql, stmt);
     }

@@ -66,17 +66,24 @@ rm -rf dist && mv dist.new dist
 own dist
 
 log "重启服务"
-# 同步 systemd unit(仓库 deploy/mail-alias.service 为准;内容有变化才覆盖 + daemon-reload,需要 root/sudo)
+# 同步 systemd unit(仓库 deploy/mail-alias.service 为准;与 setup.sh 一样把 /usr/bin/node 换成实际路径;
+# 内容有变化才覆盖 + daemon-reload,需要 root/sudo;无权限时只提示,不中断部署)
 UNIT_SRC="$APP_DIR/deploy/mail-alias.service"
 UNIT_DST="/etc/systemd/system/$SERVICE.service"
-if [[ -f "$UNIT_SRC" && -f "$UNIT_DST" ]] && ! cmp -s "$UNIT_SRC" "$UNIT_DST"; then
-  if cp "$UNIT_SRC" "$UNIT_DST" 2>/dev/null || sudo cp "$UNIT_SRC" "$UNIT_DST"; then
-    systemctl daemon-reload 2>/dev/null || sudo systemctl daemon-reload
-    log "systemd unit 已更新并 daemon-reload"
-  else
-    echo "!! systemd unit 有变化但无权写入 $UNIT_DST,请手动同步(否则新增的 Capability 不生效)"
+UNIT_TMP="$(mktemp)"
+if [[ -f "$UNIT_SRC" && -f "$UNIT_DST" ]]; then
+  NODE_PATH_FOR_UNIT="$(command -v node || echo /usr/bin/node)"
+  sed "s#/usr/bin/node#$NODE_PATH_FOR_UNIT#" "$UNIT_SRC" > "$UNIT_TMP"
+  if ! cmp -s "$UNIT_TMP" "$UNIT_DST"; then
+    if cp "$UNIT_TMP" "$UNIT_DST" 2>/dev/null || sudo cp "$UNIT_TMP" "$UNIT_DST"; then
+      systemctl daemon-reload 2>/dev/null || sudo systemctl daemon-reload
+      log "systemd unit 已更新并 daemon-reload"
+    else
+      echo "!! systemd unit 有变化但无权写入 $UNIT_DST,请手动同步(否则新增的 Capability 不生效)"
+    fi
   fi
 fi
+rm -f "$UNIT_TMP"
 # 新版本新增的环境变量(如 SMTP_*):init-env 只补缺、不覆盖已有值
 as_app "cd '$APP_DIR' && '$NODE_BIN' scripts/init-env.mjs" || true
 restart_svc() { systemctl restart "$SERVICE" 2>/dev/null || sudo systemctl restart "$SERVICE"; }

@@ -86,14 +86,14 @@ async function main(): Promise<void> {
 
   // 内置 SMTP(仅入站):SMTP_PORT 为空则不启动
   let smtp: ReturnType<typeof startSmtp> | null = null;
-  const smtpPort = parseInt(String(process.env.SMTP_PORT || ''), 10);
-  if (smtpPort > 0) {
+  // 配置来自 cfg.smtp(.env 经 loadServerConfig 读取;process.env 在 systemd 下没有这些键)
+  if (cfg.smtp.port > 0) {
     smtp = startSmtp(env, {
-      port: smtpPort,
-      host: process.env.SMTP_HOST || '0.0.0.0',
-      hostname: peekAppConfig(env).mail.smtp_hostname || (process.env.SMTP_HOSTNAME || 'mx.' + new URL(cfg.baseUrl).hostname),
-      tlsCert: process.env.SMTP_TLS_CERT || undefined,
-      tlsKey: process.env.SMTP_TLS_KEY || undefined,
+      port: cfg.smtp.port,
+      host: cfg.smtp.host,
+      hostname: peekAppConfig(env).mail.smtp_hostname || cfg.smtp.hostname,
+      tlsCert: cfg.smtp.tlsCert || undefined,
+      tlsKey: cfg.smtp.tlsKey || undefined,
     });
     console.log(`[boot]   SMTP 收信  ${smtp.address}(仅入站,未登记地址一律 550)`);
   }
