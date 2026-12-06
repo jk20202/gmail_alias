@@ -102,7 +102,7 @@ declare module 'node:net' {
   export class Socket {
     remoteAddress?: string;
     on(event: string, listener: (...args: any[]) => void): this;
-    removeAllListeners(event: string): this;
+    removeAllListeners(event?: string): this;
     write(data: Uint8Array | string, cb?: () => void): boolean;
     end(data?: Uint8Array | string): void;
     destroy(): void;
@@ -118,9 +118,10 @@ declare module 'node:net' {
 
 declare module 'node:tls' {
   export interface SecureContext {}
-  export interface TLSocketOptions { isServer: boolean; secureContext: SecureContext }
-  export class TLSocket {
-    constructor(socket: import('node:net').Socket, options: TLSocketOptions);
+  export interface TLSSocketOptions { isServer: boolean; secureContext: SecureContext }
+  // Node 真实类名是 TLSSocket(TLS-S-ocket),不是 TLSocket
+  export class TLSSocket {
+    constructor(socket: import('node:net').Socket, options: TLSSocketOptions);
     remoteAddress?: string;
     on(event: string, listener: (...args: any[]) => void): this;
     removeAllListeners(event: string): this;

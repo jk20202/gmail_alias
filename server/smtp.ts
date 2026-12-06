@@ -112,14 +112,20 @@ export function startSmtp(env: Env, opts: SmtpOptions): { close: () => Promise<v
     s.upgraded = true;
     s.sock.write('220 Ready to start TLS\r\n', () => {
       try {
-        s.sock.removeAllListeners('data');
-        s.sock.removeAllListeners('error');
-        const secure = new tls.TLSocket(s.sock, {
+        // 旧 socket 上的全部监听都要摘掉(含 close),否则明文阶段的数据/关闭事件会串到 TLS 阶段
+        const raw = s.sock;
+        raw.removeAllListeners();
+        s.pending = [];
+        const secure = new tls.TLSSocket(raw, {
           isServer: true,
           secureContext: tls.createSecureContext({ cert: files.cert, key: files.key }),
         });
-        s.sock = secure;
+        s.sock = secure as unknown as net.Socket;
         s.secured = true;
+        // upgraded 只用于让「明文阶段的旧 pump 循环」退出;进入 TLS 阶段必须复位,
+        // 否则 pump 见到 upgraded 就直接返回,TLS 之后的命令永远不会被处理(线上实测 EHLO 无响应)
+        s.upgraded = false;
+        s.busy = false;
         s.helo = null;
         resetTransaction(s);
         attach(s);

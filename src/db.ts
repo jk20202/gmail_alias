@@ -1525,12 +1525,20 @@ export async function getActiveWebhookAccountIds(env: Env): Promise<string[]> {
     ).all<{ id: string }>();
     for (const r of results || []) set.add(r.id);
   } catch {}
+  // 旧 webhooks.mail_account_id 列只在 v2 迁移来的库里有;先探测列是否存在,避免每分钟 cron 都抛「no such column」
+  let hasLegacy = false;
   try {
-    const { results } = await env.DB.prepare(
-      `SELECT DISTINCT mail_account_id AS id FROM webhooks WHERE is_active = 1 AND mail_account_id IS NOT NULL AND mail_account_id != ''`
-    ).all<{ id: string }>();
-    for (const r of results || []) set.add(r.id);
-  } catch {}
+    const col = await env.DB.prepare("SELECT name FROM pragma_table_info('webhooks') WHERE name = 'mail_account_id'").first<{ name: string }>();
+    hasLegacy = !!col;
+  } catch { hasLegacy = false; }
+  if (hasLegacy) {
+    try {
+      const { results } = await env.DB.prepare(
+        `SELECT DISTINCT mail_account_id AS id FROM webhooks WHERE is_active = 1 AND mail_account_id IS NOT NULL AND mail_account_id != ''`
+      ).all<{ id: string }>();
+      for (const r of results || []) set.add(r.id);
+    } catch {}
+  }
   return Array.from(set);
 }
 
