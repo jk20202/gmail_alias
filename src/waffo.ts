@@ -423,11 +423,11 @@ export async function handleWaffoEvent(env: Env, ev: Record<string, any>): Promi
 // ============ 产品 / Webhook ============
 function money(n: number): string { return Number(n).toFixed(2); }
 
-async function remoteProducts(env: Env, cfg: WaffoConfig): Promise<Array<{ id: string; name: string; status: string; billingPeriod: string; prices: Array<{ amount: string; currency: string }> }>> {
+async function remoteProducts(env: Env, cfg: WaffoConfig): Promise<Array<{ id: string; name: string; status: string; billingPeriod: string; metadata?: string; hasProdVersion?: boolean; prices: Array<{ amount: string; currency: string }> }>> {
   // 真实结构(内省确认): SubscriptionCurrencyPrice { currency, priceInfo { amount taxCategory trialAmount } },没有顶层 amount
   const data = await waffoGraphql(env,
     `query ($id: String!) { store(id: $id) { id name status subscriptionProducts {
-       id name status billingPeriod hasProdVersion prices { currency priceInfo { amount } } } } }`, { id: cfg.store_id });
+       id name status billingPeriod hasProdVersion metadata prices { currency priceInfo { amount } } } } }`, { id: cfg.store_id });
   // 摊平成前端/对比用的 { amount, currency }
   const list = (data?.store?.subscriptionProducts as any[]) || [];
   return list.map(p => ({
@@ -475,14 +475,21 @@ export async function waffoSyncProducts(env: Env): Promise<{ month: string; year
   for (const t of targets) {
     if (t.key === 'year' && !pricing.yearly_enabled && !ids.year) continue;
     const want = { [pricing.currency]: { amount: money(t.price), taxCategory: 'saas' } };
+    // 认领产品: ① 本地保存的 id → ② metadata(app=mail-alias + period,改名/换库也不会重复创建)→ ③ 同名同周期
     let pid = ids[t.key];
-    if (!pid || !byId.get(pid)) {
-      // 按名称找回以前建过的产品(换库 / 重装时避免重复创建)
-      const same = remote.find(p => p.name === t.name && (p.billingPeriod || '').toLowerCase().startsWith(t.billing.slice(0, 5)));
-      if (same) pid = same.id;
+    let found = pid ? byId.get(pid) : undefined;
+    if (!found) {
+      const byMeta = remote.find(p => {
+        try { const m = JSON.parse(String(p.metadata || '{}')); return m?.app === 'mail-alias' && m?.period === t.key; }
+        catch { return false; }
+      });
+      if (byMeta) { pid = byMeta.id; found = byMeta; }
     }
-    const found = pid ? byId.get(pid) : undefined;
-    if (!pid || !found) {
+    if (!found) {
+      const same = remote.find(p => p.name === t.name && (p.billingPeriod || '').toLowerCase().startsWith(t.billing.slice(0, 5)));
+      if (same) { pid = same.id; found = same; }
+    }
+    if (!found) {
       const r = await waffoRequest(env, 'POST', CREATE_PRODUCT_PATH, {
         storeId: cfg.store_id, name: t.name, billingPeriod: t.billing, prices: want,
         description: `${site.name} 订阅版,${t.key === 'month' ? '按月' : '按年'}自动续费,可随时取消。`,
@@ -493,22 +500,42 @@ export async function waffoSyncProducts(env: Env): Promise<{ month: string; year
       pid = product?.id;
       if (!pid) throw new Error('创建产品失败: ' + JSON.stringify(r).slice(0, 300));
       created.push(t.name);
-      await waffoRequest(env, 'POST', PUBLISH_PRODUCT_PATH, { id: pid });
     } else {
       const cur = String(found.prices?.find((p: any) => p.currency === pricing.currency)?.amount ?? '');
       if (cur !== money(t.price) || found.name !== t.name) {
         await waffoRequest(env, 'POST', UPDATE_PRODUCT_PATH, {
-          id: pid, name: t.name, billingPeriod: t.billing, prices: want,
+          id: pid!, name: t.name, billingPeriod: t.billing, prices: want,
           successUrl: baseUrl(env) + '/pricing?upgraded=1',
         });
-        await waffoRequest(env, 'POST', PUBLISH_PRODUCT_PATH, { id: pid });
         updated.push(t.name);
       }
     }
+    await ensureProductPublished(env, cfg, pid!);
     ids[t.key] = pid;
   }
   await saveProductIds(env, ids);
   return { ...ids, created, updated };
+}
+
+// 发布语义(线上实测):
+//   · prod 密钥: create / update 直接生成正式版本(hasProdVersion=true),publish 会报「No test version found」——不需要也不可行
+//   · test 密钥: create / update 只生成 test 版本,需 publish 推到 prod
+// 所以以远端 hasProdVersion 为准: 已有正式版本直接返回;没有才 publish,publish 失败后再查一次仍没有正式版本才报错
+async function ensureProductPublished(env: Env, cfg: WaffoConfig, pid: string): Promise<void> {
+  const hasProd = async () => {
+    const data = await waffoGraphql(env,
+      `query ($id: String!) { store(id: $id) { subscriptionProducts { id hasProdVersion } } }`, { id: cfg.store_id });
+    const p = ((data?.store?.subscriptionProducts as any[]) || []).find(x => x.id === pid);
+    return !!p?.hasProdVersion;
+  };
+  if (await hasProd()) return;
+  try {
+    await waffoRequest(env, 'POST', PUBLISH_PRODUCT_PATH, { id: pid });
+  } catch (e) {
+    if (/no test version/i.test((e as Error).message) && await hasProd()) return;
+    throw e;
+  }
+  if (!(await hasProd())) throw new Error('产品尚未发布到正式环境(发布后仍无正式版本)');
 }
 
 function baseUrl(env: Env): string {
