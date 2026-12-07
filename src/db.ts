@@ -36,7 +36,7 @@ export const ALIAS_HISTORY_PAGE_SIZE = 10;
 //   users.plan / users.plan_expires_at : 用户套餐(free/pro),到期时间为空 = 不过期
 //   mail_accounts.access               : 三态访问策略 private / public / subscriber,
 //                                        is_public 沦为 access='public' 的兼容镜像
-const SCHEMA_VERSION = '11';
+const SCHEMA_VERSION = '12';
 
 export async function ensureSchema(env: Env): Promise<void> {
   try {
@@ -302,6 +302,18 @@ export async function ensureSchema(env: Env): Promise<void> {
     try { await env.DB.prepare(ddl).run(); } catch { /* 已存在 */ }
   }
 
+  // ===== v12: 托管目标统一状态 / 定期验证 =====
+  // status: active(可用) | disabled(管理员停用) | invalid(验证失败,自动停用)
+  for (const col of [
+    `ALTER TABLE mail_accounts ADD COLUMN status TEXT NOT NULL DEFAULT 'active'`,
+    'ALTER TABLE mail_accounts ADD COLUMN verified_at TEXT',
+    'ALTER TABLE mail_accounts ADD COLUMN last_checked_at TEXT',
+    'ALTER TABLE mail_accounts ADD COLUMN last_check_error TEXT',
+    'CREATE INDEX IF NOT EXISTS idx_mail_accounts_status ON mail_accounts(status)',
+  ]) {
+    try { await env.DB.prepare(col).run(); } catch { /* 列/索引已存在 */ }
+  }
+
   try {
     await env.KV.put('schema_version', SCHEMA_VERSION);
   } catch { /* ignore */ }
@@ -326,6 +338,11 @@ interface MailAccountRow {
   supports_alias?: number | null;
   // v3: 三态访问策略(迁移后一定有;类型上保持可选是为了兼容迁移中途的读取)
   access?: string | null;
+  // v12: 托管状态 / 健康检查
+  status?: string | null;
+  verified_at?: string | null;
+  last_checked_at?: string | null;
+  last_check_error?: string | null;
 }
 interface AliasRow {
   user_id: string; mail_account_id: string; label: string;
@@ -386,6 +403,10 @@ function toSafeMailAccount(row: MailAccountRow): SafeMailAccount {
     supports_alias: row.supports_alias === 1,
     imap_host: row.imap_host || null,
     imap_port: row.imap_port || null,
+    status: row.status || 'active',
+    verified_at: row.verified_at || null,
+    last_checked_at: row.last_checked_at || null,
+    last_check_error: row.last_check_error || null,
   };
 }
 
@@ -707,8 +728,9 @@ export async function listAvailableAccounts(env: Env, userId: string): Promise<A
   const { results } = await env.DB.prepare(
     `SELECT ma.*, u.username AS owner_name, u.id AS owner_id
      FROM mail_accounts ma JOIN users u ON ma.user_id = u.id
-     WHERE ma.user_id = ? OR ma.access = 'public' OR (ma.access IS NULL AND ma.is_public = 1)
-     OR ma.id IN (SELECT mail_account_id FROM mail_account_saves WHERE user_id = ?)
+     WHERE COALESCE(ma.status, 'active') = 'active'
+       AND (ma.user_id = ? OR ma.access = 'public' OR (ma.access IS NULL AND ma.is_public = 1)
+     OR ma.id IN (SELECT mail_account_id FROM mail_account_saves WHERE user_id = ?))
      ORDER BY ma.created_at`
   ).bind(userId, userId).all<MailAccountRow & { owner_name: string; owner_id: string }>();
   // 「已保存」的共享邮箱再过一次 authz:策略已改回 private 的自动剔除,订阅过期的看不到 subscriber
@@ -866,6 +888,22 @@ export async function updateMailAccountConfig(
   binds.push(accountId, userId);
   await env.DB.prepare(`UPDATE mail_accounts SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`)
     .bind(...binds).run();
+}
+
+// 托管目标健康状态(v12):active 可用 / disabled 管理员停用 / invalid 验证失败自动停用
+export async function updateMailAccountVerification(
+  env: Env, accountId: string,
+  patch: { status?: string; verifiedAt?: string | null; checkedAt?: string | null; error?: string | null },
+): Promise<void> {
+  const sets: string[] = [];
+  const binds: any[] = [];
+  if (patch.status !== undefined) { sets.push('status = ?'); binds.push(patch.status); }
+  if (patch.verifiedAt !== undefined) { sets.push('verified_at = ?'); binds.push(patch.verifiedAt); }
+  if (patch.checkedAt !== undefined) { sets.push('last_checked_at = ?'); binds.push(patch.checkedAt); }
+  if (patch.error !== undefined) { sets.push('last_check_error = ?'); binds.push(patch.error); }
+  if (!sets.length) return;
+  binds.push(accountId);
+  await env.DB.prepare(`UPDATE mail_accounts SET ${sets.join(', ')} WHERE id = ?`).bind(...binds).run();
 }
 
 export async function adminUpdateMailAccount(env: Env, accountId: string, isPublic?: boolean, access?: string): Promise<void> {
@@ -2091,7 +2129,7 @@ export async function findWaffoUser(env: Env, waffoOrderId: string | null, buyer
 // ============ v11: 托管域名 ============
 export interface DomainRow {
   id: string; user_id: string; domain: string; mail_account_id: string;
-  status: 'pending' | 'active' | 'disabled'; access: string;
+  status: 'pending' | 'active' | 'disabled' | 'invalid'; access: string;
   mx_verified_at: string | null; last_checked_at: string | null; created_at: string;
 }
 

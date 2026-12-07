@@ -12,9 +12,7 @@ async function initSettingsPage() {
   } catch (err) { toast(err.message, 'error'); }
   loadAppConfig();          // 不 await,让统计/日志先出
   loadWaffoAdmin();         // 支付设置(含远端状态查询,较慢,非阻塞)
-  loadAdminDomains();       // 托管域名管理
   await loadStats();
-  await loadLogs(1);
 }
 
 /* ============================================================
@@ -108,42 +106,6 @@ function renderAdminOrders(list) {
 }
 
 /* ============================================================
- * 托管域名管理 —— 管理员(启用 / 停用)
- * ============================================================ */
-async function loadAdminDomains() {
-  const box = document.getElementById('adminDomains');
-  if (!box) return;
-  let d;
-  try { d = await api('/api/admin/domains'); }
-  catch (err) { box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`; return; }
-  const list = (d && d.list) || [];
-  if (!list.length) { box.innerHTML = '<div class="mail-empty">还没有用户托管域名</div>'; return; }
-  box.innerHTML = `<table class="table"><thead><tr><th>域名</th><th>用户</th><th>状态</th><th>访问策略</th><th>MX 验证</th><th>上次检查</th><th>添加时间</th><th>操作</th></tr></thead><tbody>${list.map(x => `
-    <tr>
-      <td class="mono">${esc(x.domain)}</td>
-      <td>${esc(x.username || '-')}</td>
-      <td id="adm-dom-status-${esc(x.id)}">${domainStatusBadge(x.status)}</td>
-      <td><span class="badge badge-gray">${esc(accessLabel(x.access))}</span></td>
-      <td class="mono">${x.mx_verified_at ? fmtTime(x.mx_verified_at) : '—'}</td>
-      <td class="mono">${x.last_checked_at ? fmtTime(x.last_checked_at) : '未检查'}</td>
-      <td class="mono">${fmtTime(x.created_at)}</td>
-      <td>
-        ${x.status === 'disabled'
-          ? `<button class="btn btn-sm" onclick="adminDomainStatus('${esc(x.id)}','active')">启用</button>`
-          : `<button class="btn btn-secondary btn-sm" onclick="adminDomainStatus('${esc(x.id)}','disabled')">停用</button>`}
-      </td>
-    </tr>`).join('')}</tbody></table>`;
-}
-
-async function adminDomainStatus(id, status) {
-  try {
-    await api('/api/admin/domains/' + id, { method: 'PUT', body: { status } });
-    toast('已' + (status === 'active' ? '启用' : '停用'), 'success');
-  } catch (err) { toast(err.message, 'error'); }
-  loadAdminDomains();
-}
-
-/* ============================================================
  * 运营配置(热更新) —— 表单完全由后端下发的 fields 驱动,
  * 后端新增字段时前端不需要改代码。
  * ============================================================ */
@@ -155,6 +117,7 @@ const APP_CONFIG_GROUPS = [
   { key: 'mail',      title: '收信' },
   { key: 'alias',     title: '别名规则' },
   { key: 'webhook',   title: 'Webhook 推送' },
+  { key: 'verification', title: '托管健康检查' },
 ];
 
 function getPath(obj, path) {
@@ -317,54 +280,4 @@ async function loadStats() {
   }
 }
 
-async function loadLogs(page) {
-  page = Math.max(1, parseInt(page, 10) || 1);
-  const box = document.getElementById('logsBox');
-  if (!box) return;
-  box.innerHTML = '<div class="loading"><span class="spinner"></span> 加载中...</div>';
-  try {
-    const data = await api('/api/admin/logs?page=' + page);
-    const logs = (data && data.logs) || [];
-    const total = (data && data.total) || 0;
-    const totalPages = (data && data.total_pages) || 1;
-    const currentPage = (data && data.page) || page;
-    State.logPage = currentPage;
-    State.logTotalPages = totalPages;
-    if (!logs.length) {
-      box.innerHTML = '<div class="mail-empty">暂无日志</div>';
-      return;
-    }
-    const rows = logs.map(l => `
-        <tr>
-          <td>${fmtTime(l.created_at)}</td>
-          <td>${esc(l.username)}</td>
-          <td class="mono" style="font-size:12px">${esc(l.target || '-')}</td>
-          <td><span class="badge badge-gray">${esc(l.action)}</span></td>
-          <td>${esc(l.detail || '-')}</td>
-        </tr>`).join('');
-    box.innerHTML = `<table class="table">
-      <thead><tr><th>时间</th><th>用户</th><th>目标</th><th>动作</th><th>详情</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-    <div class="pagination">
-      <button class="btn btn-sm" onclick="loadLogs(1)">首页</button>
-      <button class="btn btn-sm" onclick="loadLogs(${currentPage - 1})" ${currentPage <= 1 ? 'disabled' : ''}>上一页</button>
-      <span class="page-info">第 ${currentPage} / ${totalPages} 页 (共 ${total} 条)</span>
-      <button class="btn btn-sm" onclick="loadLogs(${currentPage + 1})" ${currentPage >= totalPages ? 'disabled' : ''}>下一页</button>
-      <input type="number" min="1" max="${totalPages}" value="${currentPage}" id="logPageInput">
-      <button class="btn btn-sm" onclick="jumpLogPage()">跳转</button>
-    </div>`;
-  } catch (err) {
-    box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`;
-  }
-}
 
-function jumpLogPage() {
-  const input = document.getElementById('logPageInput');
-  if (!input) return;
-  let page = parseInt(input.value, 10);
-  if (!page || page < 1) { toast('请输入有效页码', 'warning'); return; }
-  const max = State.logTotalPages || 1;
-  if (page > max) { toast('页码超出范围, 最大 ' + max + ' 页', 'warning'); return; }
-  loadLogs(page);
-}

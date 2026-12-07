@@ -592,6 +592,9 @@ export async function createCheckout(env: Env, userId: string, period: db.Billin
   if (!productId) throw new Error('支付产品尚未初始化,请联系站长在后台点击「同步产品」');
   const payload: Record<string, unknown> = {
     productId, currency: pricing.currency,
+    // 固定英文结账页:中文界面会把 USD 自动换算成人民币并展示汇率,容易让用户误以为
+    // 实付人民币金额。本站以美元计价,只显示美元。
+    language: 'en',
     successUrl: baseUrl(env) + '/pricing?upgraded=1',
     metadata: { user_id: userId },
     orderMerchantExternalId: (USER_EXT_PREFIX + userId).slice(0, 128),
@@ -686,4 +689,40 @@ export async function deactivateCoupon(env: Env, id: string): Promise<any> {
   const r = await waffoRequest(env, 'POST', DEACTIVATE_COUPON_PATH, { id });
   const coupon = r?.data?.coupon || r?.coupon;
   return normalizeCoupon(coupon || { id });
+}
+
+// 用户结账前验证券码:只返回展示用的折扣信息,不下单、不锁定名额。
+// 真正的可用性由 createCheckout 的 promotionCode 交给平台再次校验。
+export async function validateCoupon(env: Env, rawCode: string): Promise<{
+  valid: boolean; code: string; reason?: string;
+  kind?: 'fixed' | 'percent'; amount?: number; percent?: number;
+  maxRedemptions?: number | null; timesRedeemed?: number;
+}> {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) return { valid: false, code, reason: '请输入优惠券码' };
+  const cfg = await getWaffoConfig(env);
+  if (!waffoReady(cfg)) return { valid: false, code, reason: '站长尚未开通在线支付' };
+  const r = await waffoGraphql(env,
+    `query ($id: String!, $code: String!) {
+       coupons(storeId: $id, limit: 5, offset: 0, filter: { code: { eq: $code } }) { ${COUPON_FIELDS} }
+     }`,
+    { id: cfg.store_id, code },
+  );
+  const c = normalizeCoupon((r?.coupons || [])[0] || {});
+  if (!c?.id) return { valid: false, code, reason: '优惠券不存在' };
+  if (String(c.status || '').toLowerCase() !== 'active') return { valid: false, code, reason: '优惠券已停用' };
+  if (c.redeemable === false) return { valid: false, code, reason: c.notRedeemableReason || '优惠券不可使用' };
+  if (c.redeemBy && new Date(c.redeemBy).getTime() < Date.now()) return { valid: false, code, reason: '优惠券已过期' };
+  if (c.maxRedemptions != null && Number(c.timesRedeemed || 0) >= Number(c.maxRedemptions)) {
+    return { valid: false, code, reason: '优惠券已被领完' };
+  }
+  const currency = peekAppConfig(env).pricing.currency;
+  if (String(c.discountType || '').includes('fixed')) {
+    const amount = Number((c.amountOff || {})[currency]);
+    if (!Number.isFinite(amount) || amount <= 0) return { valid: false, code, reason: '优惠券不支持当前币种' };
+    return { valid: true, code, kind: 'fixed', amount, maxRedemptions: c.maxRedemptions, timesRedeemed: c.timesRedeemed };
+  }
+  const percent = Number(c.percentOff);
+  if (!Number.isFinite(percent) || percent <= 0) return { valid: false, code, reason: '优惠券折扣无效' };
+  return { valid: true, code, kind: 'percent', percent, maxRedemptions: c.maxRedemptions, timesRedeemed: c.timesRedeemed };
 }

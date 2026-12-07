@@ -4,7 +4,6 @@
 
 async function initUsersPage() {
   await loadUsers();
-  await loadAllAccounts();
 }
 
 async function loadUsers() {

@@ -1,0 +1,32 @@
+<div class="page-title">托管管理</div>
+<div class="page-desc">统一管理全站托管邮箱与托管域名 · 可查看托管方式、归属用户、访问策略与验证时间，支持启停、编辑、重新验证和删除</div>
+
+<div class="card-stack">
+  <div class="card">
+    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
+      <div>
+        <h3>全部托管目标</h3>
+        <p class="form-hint" style="margin:4px 0 0">
+          状态：<b>可用</b> 正常收信 · <b>停用</b> 管理员手动关闭 · <b>失效</b> 健康检查未通过，已自动停止收信。
+          开启健康检查后系统定期验证，失效时自动停用并推送告警 Webhook。
+        </p>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <span id="hostingVerifyMeta" class="form-hint"></span>
+        <button class="btn btn-secondary btn-sm" onclick="loadHosting()">刷新</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="hosting-filters">
+        <input type="text" id="hostingKeyword" class="form-control" placeholder="搜索邮箱 / 域名 / 用户" oninput="renderHosting()" style="max-width:260px">
+        <select id="hostingKind" class="form-control" style="width:auto;min-width:130px" onchange="renderHosting()">
+          <option value="">全部类型</option><option value="mail_account">托管邮箱</option><option value="domain">托管域名</option>
+        </select>
+        <select id="hostingStatus" class="form-control" style="width:auto;min-width:130px" onchange="renderHosting()">
+          <option value="">全部状态</option><option value="active">可用</option><option value="disabled">停用</option><option value="invalid">失效</option>
+        </select>
+      </div>
+      <div id="hostingList" class="table-wrap"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+</div>

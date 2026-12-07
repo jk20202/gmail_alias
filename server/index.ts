@@ -20,6 +20,7 @@ import { startSmtp } from './smtp';
 import { setMxResolver } from '../src/domains';
 import { setImapTester } from '../src/routes';
 import { testImapConnection, syncImapAccounts } from './imap';
+import { setVerifyImapTester, verifyHostingTargets } from '../src/verify';
 import { networkInterfaces } from 'node:os';
 
 // 出站 URL 校验需要真实 DNS 解析(防 SSRF);把本机所有网卡地址与站点自身域名也列为「不可回调」
@@ -66,6 +67,7 @@ async function main(): Promise<void> {
 
   // 让「绑定邮箱」走真正的 IMAP 连接测试(应用密码当场验证)
   setImapTester(testImapConnection);
+  setVerifyImapTester(testImapConnection);
 
   const server = startHttp(worker, env, { port: cfg.port, host: cfg.host, maxBodyBytes: cfg.maxBodyBytes });
 
@@ -80,6 +82,10 @@ async function main(): Promise<void> {
       if (r.messages) console.log(`[imap] 同步 ${r.accounts} 个邮箱,新入库 ${r.messages} 封`);
       if (r.errors.length) console.warn('[imap] 同步异常:', r.errors.slice(0, 3).join(' | '));
     }).catch(e => console.error('[imap] sync error:', (e as Error).message));
+    // 托管目标健康检查:按管理员配置的间隔验证邮箱/域名,失效即停用并告警
+    void verifyHostingTargets(env).then(r => {
+      if (r.checked) console.log(`[verify] 检查 ${r.checked} 个托管目标,失效 ${r.failed} 个`);
+    }).catch(e => console.error('[verify] 检查异常:', (e as Error).message));
   }, CRON_INTERVAL_MS);
   // HTTP 服务本身会让进程保活;定时器不占用事件循环,方便收到信号后干净退出
   (timer as unknown as { unref?: () => void }).unref?.();

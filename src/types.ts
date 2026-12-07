@@ -83,6 +83,11 @@ export interface SafeMailAccount {
   // 兼容旧字段(v2 未使用)
   imap_host?: string | null;
   imap_port?: number | null;
+  // v12: 托管目标状态与健康检查时间
+  status?: string;                   // active | disabled | invalid
+  verified_at?: string | null;
+  last_checked_at?: string | null;
+  last_check_error?: string | null;
 }
 
 // 邮箱账号(含原始 token,内部用)

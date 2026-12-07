@@ -1,0 +1,21 @@
+<div class="page-title">操作日志</div>
+<div class="page-desc">记录用户、管理员与系统的关键操作：登录注册、配置更改、托管目标编辑与健康检查、支付订单、Webhook 等</div>
+
+<div class="card-stack">
+  <div class="card">
+    <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap">
+      <div>
+        <h3>全部操作</h3>
+        <p class="form-hint" style="margin:4px 0 0">按时间倒序；可用关键词筛选当前页记录（用户 / 动作 / 目标 / 详情）</p>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <input type="text" id="logKeyword" class="form-control" placeholder="筛选当前页" oninput="renderLogRows()" style="max-width:220px">
+        <select id="logAction" class="form-control" style="width:auto;min-width:150px" onchange="renderLogRows()"><option value="">全部动作</option></select>
+        <button class="btn btn-secondary btn-sm" onclick="loadLogs(1)">刷新</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div id="logsBox" class="table-wrap"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
+    </div>
+  </div>
+</div>

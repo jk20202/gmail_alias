@@ -130,7 +130,9 @@ export async function resolveOwner(env: Env, candidates: string[], envelopeTo: s
   if (candidates.length) {
     const ph = candidates.map(() => '?').join(',');
     const { results } = await env.DB.prepare(
-      `SELECT id, mail_account_id, full FROM user_aliases WHERE full IN (${ph}) AND status <> 'archived'`
+      `SELECT id, mail_account_id, full FROM user_aliases
+         WHERE full IN (${ph}) AND status <> 'archived'
+           AND mail_account_id NOT IN (SELECT id FROM mail_accounts WHERE status IN ('disabled','invalid'))`
     ).bind(...candidates).all<{ id: string; mail_account_id: string; full: string }>();
     const rows = results || [];
     for (const cand of candidates) {          // 按优先级取第一个命中的
@@ -142,7 +144,7 @@ export async function resolveOwner(env: Env, candidates: string[], envelopeTo: s
   if (candidates.length) {
     const ph = candidates.map(() => '?').join(',');
     const { results } = await env.DB.prepare(
-      `SELECT id, email FROM mail_accounts WHERE email IN (${ph})`
+      `SELECT id, email FROM mail_accounts WHERE email IN (${ph}) AND status <> 'invalid' AND status <> 'disabled'`
     ).bind(...candidates).all<{ id: string; email: string }>();
     const rows = results || [];
     for (const cand of candidates) {
@@ -177,8 +179,9 @@ export async function resolveOwner(env: Env, candidates: string[], envelopeTo: s
   const env3 = extractEmails(envelopeTo);
   const unified = (env.UNIFIED_FORWARD_ADDRESS || '').trim().toLowerCase();
   if (env3.length && env3[0] !== unified) {
-    const row = await env.DB.prepare('SELECT id FROM mail_accounts WHERE forward_address = ?')
-      .bind(env3[0]).first<{ id: string }>();
+    const row = await env.DB.prepare(
+      "SELECT id FROM mail_accounts WHERE forward_address = ? AND status <> 'invalid' AND status <> 'disabled'"
+    ).bind(env3[0]).first<{ id: string }>();
     if (row) return { accountId: row.id, aliasId: null };
   }
   // 4) 最终兜底: 若配置了 CATCHALL_ACCOUNT_ID,所有归属失败的邮件都交给它。
@@ -187,8 +190,9 @@ export async function resolveOwner(env: Env, candidates: string[], envelopeTo: s
   // 对直接投递到本站的陌生域名地址一律拒收,避免被当成开放中继。
   const catchAll = opts.allowCatchAll === false ? '' : (env.CATCHALL_ACCOUNT_ID || '').trim();
   if (catchAll) {
-    const row = await env.DB.prepare('SELECT id FROM mail_accounts WHERE id = ?')
-      .bind(catchAll).first<{ id: string }>();
+    const row = await env.DB.prepare(
+      "SELECT id FROM mail_accounts WHERE id = ? AND status <> 'invalid' AND status <> 'disabled'"
+    ).bind(catchAll).first<{ id: string }>();
     if (row) return { accountId: row.id, aliasId: null };
   }
   return null;

@@ -925,3 +925,19 @@ html[data-theme="dark"] .mail-empty { color: var(--text-light); }
 .bind-choice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .bind-choice-grid .btn{width:100%;white-space:normal;min-height:42px}
 @media(max-width:560px){.bind-choice-grid{grid-template-columns:1fr}}
+
+/* 托管管理筛选栏 */
+.hosting-filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+
+/* 订阅卡内的优惠券:浮动标签 + 验证结果 */
+.coupon-zone{margin:14px 0 12px}
+.coupon-row{display:flex;gap:8px;align-items:flex-end}
+.float-field{position:relative;flex:1;min-width:0}
+.float-field input{width:100%;padding:16px 10px 6px;font-size:13px}
+.float-field label{position:absolute;left:11px;top:11px;font-size:12px;color:var(--text-light);pointer-events:none;transition:top .15s,font-size .15s;background:var(--card-bg,#fff);padding:0 3px}
+.float-field input:focus{outline:none;border-color:var(--primary,#4f46e5);box-shadow:0 0 0 2px rgba(79,70,229,.12)}
+.float-field input:focus+label,.float-field input:not(:placeholder-shown)+label{top:-7px;font-size:11px;color:var(--primary,#4f46e5)}
+.coupon-hint{min-height:16px;margin-top:6px;font-size:12px;color:var(--text-light)}
+.coupon-hint.ok{color:#16a34a}
+.coupon-hint.error{color:#dc2626;font-weight:500}
+html[data-theme="dark"] .float-field label{background:#1c1c1f}

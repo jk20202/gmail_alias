@@ -68,6 +68,8 @@ const NAV_ICONS = {
   mailbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   pricing: '<rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/>',
   coupons: '<path d="M20 12 12 20 4 12V4h8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+  hosting: '<path d="M4 4h16v16H4z"/><path d="M4 9h16M9 9v11"/>',
+  logs: '<path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/>',
 };
 
 function svgIcon(name, size) {
@@ -80,6 +82,7 @@ function svgIcon(name, size) {
 const TAB_PATHS = {
   mail: '/mail', account: '/account', mailbox: '/mailbox', webhook: '/webhook',
   docs: '/docs', users: '/users', settings: '/settings', pricing: '/pricing', coupons: '/coupons',
+  hosting: '/hosting', logs: '/logs',
 };
 const PATH_TABS = Object.fromEntries(Object.entries(TAB_PATHS).map(([k, v]) => [v, k]));
 function pathToTab(pathname) {
@@ -98,19 +101,44 @@ window.addEventListener('popstate', () => {
   switchTab(pathToTab(location.pathname), { noPush: true });
 });
 
-/* ============ 统一 API 封装 ============ */
+/* ============ 统一 API 封装 ============
+ * 浏览器和 nginx 之间复用 HTTP/2 长连接时,偶尔会遇到连接刚好被回收的竞态,
+ * 表现就是 fetch 直接抛 TypeError "Failed to fetch"(请求根本没到服务器)。
+ * 对只读请求做有限重试 + 超时 + no-store,写操作绝不重试(避免重复下单/重复扣款)。 */
+const API_TIMEOUT_MS = 20000;
+async function fetchWithRetry(path, init = {}, retries = 2) {
+  let lastErr;
+  for (let i = 0; i <= retries; i++) {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), API_TIMEOUT_MS) : null;
+    try {
+      return await fetch(path, Object.assign({ cache: 'no-store' }, init, ac ? { signal: ac.signal } : {}));
+    } catch (e) {
+      if (e && e.name === 'AbortError') lastErr = new Error(`请求超时(${API_TIMEOUT_MS / 1000}秒)`);
+      else lastErr = e;
+      if (i >= retries) break;
+      await new Promise(r => setTimeout(r, 220 * (i + 1)));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('网络请求失败');
+}
 async function api(path, opts = {}) {
+  const method = (opts.method || 'GET').toUpperCase();
   const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
   if (State.token) headers['Authorization'] = 'Bearer ' + State.token;
   let res;
   try {
-    res = await fetch(path, {
-      method: opts.method || 'GET',
+    // 只有幂等的 GET/HEAD 才重试;POST/PUT/DELETE 失败必须交给用户决定,防止重复提交
+    res = await fetchWithRetry(path, {
+      method,
       headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    });
+    }, method === 'GET' || method === 'HEAD' ? 2 : 0);
   } catch (e) {
-    throw new Error('网络请求失败: ' + e.message);
+    const detail = (e && e.message) || String(e);
+    throw new Error('网络请求失败: ' + detail + (navigator.onLine === false ? '（浏览器当前处于离线状态）' : ''));
   }
   if (res.status === 401) {
     clearSession();
@@ -334,6 +362,8 @@ const PAGE_INIT = {
   settings: () => initSettingsPage(),
   pricing: () => initPricingPage(),
   coupons: () => initCouponsPage(),
+  hosting: () => initHostingPage(),
+  logs: () => initLogsPage(),
 };
 
 // 页面 HTML 本地缓存:首次加载后缓存,后续切换直接渲染,不再有转圈等待
@@ -349,6 +379,8 @@ const PAGE_META = {
   settings: { title: '系统设置', desc: '运营配置、支付设置、托管域名、运行统计与调用日志' },
   pricing: { title: '订阅与账单', desc: '当前套餐、升级订阅与历史订单' },
   coupons: { title: '优惠券管理', desc: '创建优惠券、设置金额/数量/有效期并查看使用情况' },
+  hosting: { title: '托管管理', desc: '统一查看与管理全站托管邮箱、托管域名的状态和访问策略' },
+  logs: { title: '操作日志', desc: '用户、管理员与系统的关键操作记录' },
 };
 
 function toggleSidebar(open) {
@@ -357,7 +389,7 @@ function toggleSidebar(open) {
 }
 
 async function loadPageHtml(pageName) {
-  const resp = await fetch('pages/' + pageName + '.html');
+  const resp = await fetchWithRetry('pages/' + pageName + '.html', {}, 2);
   if (!resp.ok) throw new Error('页面加载失败: ' + resp.status);
   return await resp.text();
 }
@@ -396,8 +428,10 @@ function renderApp() {
       label: '系统管理',
       items: [
         { key: 'users', label: '用户管理', icon: 'users' },
-        { key: 'settings', label: '系统设置', icon: 'settings' },
+        { key: 'hosting', label: '托管管理', icon: 'hosting' },
         { key: 'coupons', label: '优惠券管理', icon: 'coupons' },
+        { key: 'logs', label: '操作日志', icon: 'logs' },
+        { key: 'settings', label: '系统设置', icon: 'settings' },
       ],
     });
   }

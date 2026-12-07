@@ -72,6 +72,11 @@ export interface AppConfig {
     dedup_ttl_seconds: number;      // 同一封邮件对同一订阅的去重窗口
     timeout_ms: number;             // 单次推送超时
   };
+  verification: {
+    enabled: boolean;               // 是否开启托管目标健康检查
+    interval_minutes: number;       // 检查间隔(分钟),0 = 每次 cron 都检查
+    webhook_url: string;            // 状态变为「失效」时向该地址推送告警 JSON;留空 = 不推送
+  };
 }
 
 // 默认值 = 「管理员从未改过」时的行为。数值仅作初始占位,以管理员后台为准。
@@ -137,6 +142,11 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     dedup_ttl_seconds: 3600,
     timeout_ms: 10000,
   },
+  verification: {
+    enabled: true,
+    interval_minutes: 60,
+    webhook_url: '',
+  },
 };
 
 // ============ 字段规范(校验 + 后台表单共用同一份定义) ============
@@ -193,6 +203,9 @@ export const CONFIG_FIELD_SPECS: ConfigFieldSpec[] = [
   { path: 'alias.label_max_len', label: '别名标签最长长度', type: 'number', min: 1, max: 64, unit: '字符' },
   { path: 'webhook.dedup_ttl_seconds', label: '推送去重窗口', type: 'number', min: 60, max: 86400, unit: '秒' },
   { path: 'webhook.timeout_ms', label: '单次推送超时', type: 'number', min: 1000, max: 120000, unit: '毫秒' },
+  { path: 'verification.enabled', label: '开启托管目标健康检查', type: 'boolean', help: '定期验证托管邮箱能否登录、托管域名 MX 是否仍指向本站;失效后自动停用,不再收信' },
+  { path: 'verification.interval_minutes', label: '健康检查间隔', type: 'number', min: 0, max: 10080, unit: '分钟', help: '0 = 每分钟检查' },
+  { path: 'verification.webhook_url', label: '失效告警 Webhook', type: 'string', maxLen: 300, help: '托管目标由正常变为失效时 POST 一条 JSON 告警;留空 = 不推送' },
 ];
 
 // ============ 工具 ============

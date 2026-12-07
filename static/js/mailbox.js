@@ -103,6 +103,7 @@ const DOMAIN_STATUS = {
   pending: { label: '待验证 MX', cls: 'badge-warning', tip: '尚未检测到 MX 指向本站收信入口,添加后点「检查 MX」' },
   active: { label: '生效中', cls: 'badge-success', tip: '已验证 MX,任意名字@该域名 都可收信' },
   disabled: { label: '已停用', cls: 'badge-gray', tip: '管理员已停用该域名' },
+  invalid: { label: '验证失效', cls: 'badge-danger', tip: '健康检查发现 MX 未指向本站,已自动停止收信;修正 DNS 后可点「检查 MX」恢复' },
 };
 function domainStatusBadge(status) {
   const s = DOMAIN_STATUS[status] || { label: status || '-', cls: 'badge-gray', tip: '' };

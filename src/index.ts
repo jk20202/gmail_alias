@@ -61,6 +61,10 @@ const ROUTE_TABLE: RouteEntry[] = [
   // Admin - 其他
   buildRoute('GET',  '/api/admin/stats',        routes.adminStats),
   buildRoute('GET',  '/api/admin/logs',         routes.adminLogs),
+  // Admin - 托管管理(邮箱 / 域名统一) + 健康检查
+  buildRoute('GET',   '/api/admin/hosting',         routes.adminHostingList),
+  buildRoute('PATCH', '/api/admin/hosting/:id',     routes.adminHostingUpdate),
+  buildRoute('POST',  '/api/admin/hosting/:id/verify', routes.adminHostingVerify),
   buildRoute('POST', '/api/admin/emails/delete', routes.adminDeleteEmails),
   buildRoute('GET',  '/api/admin/settings',     routes.adminGetSettings),
   buildRoute('PUT',  '/api/admin/settings',     routes.adminUpdateSettings),
@@ -79,6 +83,7 @@ const ROUTE_TABLE: RouteEntry[] = [
   buildRoute('GET',  '/api/billing',               routes.billingOverview),
   buildRoute('GET',  '/api/billing/orders',        routes.billingOrders),
   buildRoute('POST', '/api/billing/checkout',      routes.billingCheckout),
+  buildRoute('POST', '/api/coupons/validate',      routes.couponValidate),
   buildRoute('GET',  '/api/admin/waffo',           routes.adminWaffoGet),
   buildRoute('PUT',  '/api/admin/waffo',           routes.adminWaffoSave),
   buildRoute('POST', '/api/admin/waffo/sync',      routes.adminWaffoSync),

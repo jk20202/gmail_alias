@@ -114,11 +114,22 @@ function renderPlanCards(data, pub) {
   const pro = plans[proId] || {};
   const cur = data.plan || {};
   const u = State.user || {};
-  const monthly = pubPricing.monthly_price, yearly = pubPricing.yearly_price;
+  const monthly = Number(pubPricing.monthly_price), yearly = Number(pubPricing.yearly_price);
   const pm = document.getElementById('priceMonthly');
   const py = document.getElementById('priceYearly');
   if (pm) pm.textContent = fmtMoney(monthly, symbol) + ' / 月';
   if (py) py.textContent = pubPricing.yearly_enabled ? fmtMoney(yearly, symbol) + ' / 年' : '未开放';
+  // 已验证的优惠券直接反映到卡片价格上,让用户一眼看到实付金额
+  const cp = window.__couponResult && window.__couponResult.valid ? window.__couponResult : null;
+  const apply = v => {
+    if (!cp) return { price: v, old: null };
+    if (cp.kind === 'fixed') return { price: Math.max(0, v - Number(cp.amount)), old: v };
+    return { price: Math.round(v * (100 - Number(cp.percent)) / 100 * 100) / 100, old: v };
+  };
+  const m = apply(monthly), y = apply(yearly);
+  const priceHTML = (r, unit) => r.old !== null && r.old !== r.price
+    ? `${fmtMoney(r.price, symbol)}<small>${esc(unit)} · <s>${fmtMoney(r.old, symbol)}</s></small>`
+    : `${fmtMoney(r.price, symbol)}<small>${esc(unit)}</small>`;
 
   const ready = !!(data.payment && data.payment.ready);
   const canBuy = ready && !u.is_admin;
@@ -141,10 +152,21 @@ function renderPlanCards(data, pub) {
     </div>
     <div class="price-card pro">
       <div class="price-head"><div class="price-name">${esc(pro.label || '订阅版')}</div>${monthlyEq > 0 ? `<span class="price-save">年付省 ${monthlyEq}%</span>` : ''}${cur.plan === 'pro' ? '<span class="badge badge-primary">当前</span>' : ''}</div>
-      <div class="price-amt">${fmtMoney(monthly, symbol)}<small>/ 月</small></div>
-      <div class="price-alt">${esc(yearNote)}</div>
+      <div class="price-amt">${priceHTML(m, '/ 月')}</div>
+      <div class="price-alt">${y.old !== null && y.old !== y.price ? `年付 ${fmtMoney(y.price, symbol)} / 年 · <s>${fmtMoney(y.old, symbol)}</s>` : esc(yearNote)}</div>
       <ul class="price-feats">${planFeatureCells(pro)}</ul>
       <div class="price-extra">使用「仅订阅用户」的邮箱与域名</div>
+      <div class="coupon-zone">
+        <div class="coupon-row">
+          <div class="float-field">
+            <input type="text" id="couponCode" class="form-control mono" placeholder=" " autocomplete="off"
+                   value="${esc(cp ? cp.code : '')}" oninput="clearCouponResult()" onkeydown="if(event.key==='Enter')validateCouponCode()">
+            <label for="couponCode">优惠券码（选填）</label>
+          </div>
+          <button class="btn btn-sm" onclick="validateCouponCode()">验证</button>
+        </div>
+        <div id="couponHint" class="coupon-hint"></div>
+      </div>
       <div class="price-buy">
         ${buyBtn('month', isProActive ? '续费 1 个月' : '按月订阅')}
         ${pubPricing.yearly_enabled ? buyBtn('year', isProActive ? '续费 1 年' : '按年订阅', true) : ''}
@@ -158,6 +180,62 @@ function renderPlanCards(data, pub) {
     note.innerHTML = test
       ? '<span class="badge badge-warning">支付处于测试模式</span> 测试模式下不会产生真实扣款,权益照常生效。'
       : '订阅到期后不自动扣款,权益回到免费版;再次购买时从「当前有效期」与「现在」中较晚者顺延,不会损失剩余天数。';
+  }
+
+  renderCouponHint();
+}
+
+
+/* ============ 订阅卡内的优惠券验证(提交后即时改价) ============ */
+function couponCodeValue() {
+  const el = document.getElementById('couponCode');
+  return el ? el.value.trim() : '';
+}
+function clearCouponResult() {
+  window.__couponResult = null;
+  const hint = document.getElementById('couponHint');
+  if (hint) { hint.className = 'coupon-hint'; hint.textContent = ''; }
+}
+function renderCouponHint() {
+  const hint = document.getElementById('couponHint');
+  if (!hint) return;
+  const cp = window.__couponResult;
+  if (!cp) {
+    hint.className = 'coupon-hint';
+    hint.textContent = '';
+    return;
+  }
+  if (cp.valid) {
+    const desc = cp.kind === 'fixed'
+      ? '立减 ' + fmtMoney(cp.amount, (window.__pubPricing || {}).symbol || '$')
+      : '享 ' + cp.percent + '% 折扣';
+    hint.className = 'coupon-hint ok';
+    hint.textContent = '✓ 优惠券 ' + cp.code + ' 可用：' + desc + '，上方价格已更新。';
+  } else {
+    hint.className = 'coupon-hint error';
+    hint.textContent = '✕ ' + (cp.reason || '优惠券不可用');
+  }
+}
+async function validateCouponCode() {
+  const code = couponCodeValue();
+  const hint = document.getElementById('couponHint');
+  if (hint) { hint.className = 'coupon-hint'; hint.textContent = '正在验证…'; }
+  try {
+    const r = await api('/api/coupons/validate', { method: 'POST', body: { code } });
+    window.__couponResult = r;
+    // 重绘卡片以应用新价格;renderPlanCards 会重新填回券码和验证结果
+    const data = await api('/api/billing');
+    let pub = null;
+    try { pub = await api('/api/public/config'); } catch (e) { /* 用上次配置 */ }
+    renderPlanCards(data, pub || { pricing: window.__pubPricing });
+    if (!r.valid) {
+      const h = document.getElementById('couponHint');
+      if (h) { h.className = 'coupon-hint error'; h.textContent = '✕ ' + (r.reason || '优惠券不可用'); }
+    }
+  } catch (err) {
+    window.__couponResult = null;
+    const h = document.getElementById('couponHint');
+    if (h) { h.className = 'coupon-hint error'; h.textContent = '✕ ' + err.message; }
   }
 }
 

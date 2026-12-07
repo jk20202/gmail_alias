@@ -17,6 +17,7 @@ import { authorizeMailAccount, canReadEmail, RESOURCE_UNAVAILABLE_MSG } from './
 import { checkOutboundUrl } from './safeurl';
 import * as waffo from './waffo';
 import * as domains from './domains';
+import * as verifyModule from './verify';
 
 // 路由上下文
 export interface Ctx {
@@ -108,7 +109,7 @@ async function parseBody(req: Request): Promise<any> {
 }
 
 // ============ 页面 ============
-const SPA_PAGES = ['/mail', '/account', '/mailbox', '/webhook', '/docs', '/users', '/settings', '/pricing', '/coupons', '/login'];
+const SPA_PAGES = ['/mail', '/account', '/mailbox', '/webhook', '/docs', '/users', '/settings', '/pricing', '/coupons', '/hosting', '/logs', '/login'];
 
 // HTML 统一禁用缓存: 防止 CDN 边缘缓存旧版前端导致登录等功能失效;读完整 body 避免流式截断
 async function htmlNoCache(resp: Response): Promise<Response> {
@@ -1546,6 +1547,16 @@ export async function billingOrders(ctx: Ctx): Promise<Response> {
   return ok({ list: await db.listOrdersOfUser(ctx.env, user.id) });
 }
 
+// 用户结账前验证券码:只做校验与折扣展示,不产生订单
+export async function couponValidate(ctx: Ctx): Promise<Response> {
+  await requireSession(ctx);
+  try {
+    return ok(await waffo.validateCoupon(ctx.env, String(ctx.body?.code || '')));
+  } catch (e) {
+    return fail((e as Error).message || '优惠券验证失败');
+  }
+}
+
 // 创建结账会话:body.period = month | year
 export async function billingCheckout(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
@@ -1562,6 +1573,122 @@ export async function billingCheckout(ctx: Ctx): Promise<Response> {
     if (/409|not usable|coupon|promotion/i.test(msg)) return fail('优惠券不可用：请检查券码是否正确、是否过期/用完，或是否适用于当前套餐');
     return fail(msg || '创建支付订单失败');
   }
+}
+
+// ============ 托管管理(邮箱 + 域名统一视图) ============
+// 管理员在一个表里看到全部托管目标:目标/用户/状态/策略/托管方式/添加与验证时间,
+// 并可直接改策略、启停、重新验证、删除。删除沿用既有 /api/admin/mail_accounts/:id 与
+// /api/admin/domains/:id,避免两套删除逻辑。
+const HOSTING_METHOD: Record<string, string> = {
+  gmail: 'Google OAuth 授权',
+  outlook: 'Microsoft OAuth 授权',
+  imap: 'IMAP 应用密码直连',
+  forward: '邮件转发',
+  domain: '域名 MX 托管',
+};
+
+export async function adminHostingList(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const [accounts, domainRows] = await Promise.all([
+    db.adminListAllAccounts(ctx.env), db.listAllDomains(ctx.env),
+  ]);
+  const list = [
+    ...accounts.map(a => ({
+      id: a.id, kind: 'mail_account', target: a.email,
+      user_id: a.owner_id, username: a.owner_username,
+      status: a.status || 'active', access: a.access || (a.is_public ? 'public' : 'private'),
+      method: HOSTING_METHOD[a.provider] || a.provider,
+      provider: a.provider,
+      created_at: a.created_at,
+      verified_at: a.verified_at || null,
+      last_checked_at: a.last_checked_at || null,
+      error: a.last_check_error || null,
+      note: a.notes || '',
+      supports_alias: !!a.supports_alias,
+    })),
+    ...domainRows.map(d => ({
+      id: d.id, kind: 'domain', target: d.domain,
+      user_id: d.user_id, username: d.username || '',
+      status: d.status, access: d.access || 'private',
+      method: HOSTING_METHOD.domain, provider: 'domain',
+      created_at: d.created_at,
+      verified_at: d.mx_verified_at || null,
+      last_checked_at: d.last_checked_at || null,
+      error: d.status === 'invalid' ? 'MX 未指向本站收信服务器' : null,
+      note: d.mail_account_id || '',
+      supports_alias: true,
+    })),
+  ].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  return ok({ list, verification: peekAppConfig(ctx.env).verification });
+}
+
+export async function adminHostingUpdate(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const seg = ctx.url.pathname.split('/');
+  const id = seg[seg.length - 1] || '';
+  const kind = ctx.body?.kind === 'domain' ? 'domain' : 'mail_account';
+  const b = ctx.body || {};
+  if (kind === 'mail_account') {
+    const accounts = await db.adminListAllAccounts(ctx.env);
+    const row = accounts.find(a => a.id === id);
+    if (!row) return fail('托管目标不存在', 404);
+    if (b.access !== undefined) {
+      const access = parseAccessInput(b);
+      if (!access) return fail('访问策略无效');
+      await db.adminUpdateMailAccount(ctx.env, id, undefined, access);
+    }
+    if (b.status !== undefined && b.status !== 'active' && b.status !== 'disabled' && b.status !== 'invalid') {
+      return fail('状态无效');
+    }
+    if (b.status !== undefined || b.verified !== undefined) {
+      await db.updateMailAccountVerification(ctx.env, id, {
+        status: b.status !== undefined ? b.status : (b.verified ? 'active' : 'invalid'),
+        checkedAt: new Date().toISOString(),
+      });
+    }
+    if (b.notes !== undefined || b.alias_template !== undefined || b.supports_alias !== undefined) {
+      await db.updateMailAccountConfig(ctx.env, row.owner_id, id, {
+        notes: b.notes,
+        aliasTemplate: b.alias_template,
+      });
+      if (b.supports_alias !== undefined) {
+        await ctx.env.DB.prepare('UPDATE mail_accounts SET supports_alias = ? WHERE id = ?')
+          .bind(b.supports_alias ? 1 : 0, id).run();
+      }
+    }
+    await db.addLog(ctx.env, admin.id, admin.username, row.email, 'admin_hosting_update',
+      `编辑托管邮箱 ${row.email}: ${JSON.stringify(b).slice(0, 200)}`);
+    return ok({ id });
+  }
+  const rows = await db.listAllDomains(ctx.env);
+  const row = rows.find(d => d.id === id);
+  if (!row) return fail('托管域名不存在', 404);
+  if (b.status !== undefined && b.status !== 'active' && b.status !== 'disabled' && b.status !== 'invalid') {
+    return fail('状态无效');
+  }
+  if (b.status !== undefined) {
+    await ctx.env.DB.prepare('UPDATE domains SET status = ? WHERE id = ?').bind(b.status, id).run();
+  }
+  if (b.access !== undefined) {
+    const access = parseAccessInput(b);
+    if (!access) return fail('访问策略无效');
+    await ctx.env.DB.prepare('UPDATE domains SET access = ? WHERE id = ?').bind(access, id).run();
+  }
+  await db.addLog(ctx.env, admin.id, admin.username, row.domain, 'admin_hosting_update',
+    `编辑托管域名 ${row.domain}: ${JSON.stringify(b).slice(0, 200)}`);
+  return ok({ id });
+}
+
+export async function adminHostingVerify(ctx: Ctx): Promise<Response> {
+  const admin = await requireAdmin(ctx);
+  const seg = ctx.url.pathname.split('/');
+  const id = seg[seg.length - 2] || '';
+  const kind = ctx.body?.kind === 'domain' ? 'domain' : 'mail_account';
+  const r = await verifyModule.verifyOne(ctx.env, kind, id, true);
+  if (!r) return fail('托管目标不存在', 404);
+  await db.addLog(ctx.env, admin.id, admin.username, r.target, 'admin_hosting_verify',
+    `手动验证 ${r.target}: ${r.ok ? '通过' : '失败 - ' + r.reason}`);
+  return ok(r);
 }
 
 // Waffo Webhook:原始 body 验签 → 幂等处理。验签失败 401;其余一律 200(避免平台反复重试压垮)

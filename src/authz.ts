@@ -57,6 +57,10 @@ export async function authorizeMailAccount<T extends Record<string, unknown> = R
   const row = await env.DB.prepare('SELECT * FROM mail_accounts WHERE id = ?')
     .bind(accountId).first<T>();
   if (!row) return { ok: false, account: null, access: null, is_own: false, reason: 'not_found' };
+  const st = String((row as Record<string, unknown>).status || 'active');
+  if (st === 'disabled' || st === 'invalid') {
+    return { ok: false, account: null, access: null, is_own: false, reason: 'not_found' };
+  }
   const access = accessOf(row as unknown as ResourceLike);
   if ((row as unknown as ResourceLike).user_id === userId) {
     return { ok: true, account: row, access, is_own: true, reason: 'ok' };

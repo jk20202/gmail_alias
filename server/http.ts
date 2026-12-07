@@ -103,10 +103,12 @@ export function startHttp(worker: WorkerLike, env: Env, opts: HttpOptions): Serv
       if (ms > 3000) console.warn(`[http] 慢请求 ${method} ${pathname} ${ms}ms`);
     }
   });
-  // 反慢速攻击: 请求头 20s、整体请求 120s
-  server.headersTimeout = 20_000;
+  // 反慢速攻击: 请求头 90s、整体请求 120s。
+  // keepAliveTimeout 必须大于 nginx 的 keepalive_timeout(30s),否则两端同时回收连接,
+  // 浏览器复用刚被关闭的连接就会抛 "Failed to fetch"(请求根本到不了后端)。
+  server.headersTimeout = 90_000;
   server.requestTimeout = 120_000;
-  server.keepAliveTimeout = 65_000;
+  server.keepAliveTimeout = 75_000;
   server.listen(opts.port, opts.host, () => {
     console.log(`[http] listening on http://${opts.host}:${opts.port}`);
   });
