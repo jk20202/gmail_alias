@@ -664,8 +664,10 @@ export async function syncPendingOrders(env: Env): Promise<{ checked: number; pa
     let platformOrders: Record<string, any>[] = [];
     try {
       const data = await waffoGraphql(env,
+        // 注意:SubscriptionOrder 类型没有 productId 字段(只有 productVersionId / subscriptionProduct),
+        // 周期从 billingPeriod 推断即可,别查 productId —— 线上 GraphQL 会直接报错。
         `query ($ext: StringFilter) { subscriptionOrders(limit: 50, filter: { orderMerchantExternalId: $ext }) {
-          id status billingPeriod currentPeriodEnd createdAt productId orderMerchantExternalId metadata
+          id status billingPeriod currentPeriodEnd createdAt orderMerchantExternalId metadata
         } }`,
         { ext: { eq: USER_EXT_PREFIX + userId } });
       platformOrders = (data?.subscriptionOrders || []) as Record<string, any>[];
@@ -696,7 +698,8 @@ export async function syncPendingOrders(env: Env): Promise<{ checked: number; pa
           data: {
             orderId: String(platformPaid.id),
             billingPeriod: platformPaid.billingPeriod,
-            productId: platformPaid.productId,
+            // 用本地订单的产品号判断月/年付最准(平台类型无 productId 字段)
+            productId: order.waffo_product_id || undefined,
             currentPeriodEnd: platformPaid.currentPeriodEnd,
             // 以本地 userId 为准:平台 metadata 可能缺失,externalId 已精确锁定用户
             orderMetadata: { ...(safeParseMeta(platformPaid.metadata) || {}), user_id: userId },
