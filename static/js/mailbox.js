@@ -1,19 +1,19 @@
 /* ============================================================
  * mailbox.js — v3 托管邮箱页
  *   · 我的邮箱(原「我的账户 → 邮箱绑定」卡,逻辑仍在 account.js)
- *   · 查找共享邮箱 + 已保存的共享邮箱(取消保存)
  *   · 托管域名(添加 / 检查 MX / 策略 / 删除 + DNS 指引 + 套餐门槛)
+ *
+ * 共享邮箱不在本页管理:创建别名时从可用邮箱列表直接选用即可。
  * ============================================================ */
 
 // 「我的邮箱」列表仍由 account.js 的 loadMyAccounts/renderMyAccounts 负责;
-// 这里只负责页面装配与 v3 新增的三块。
+// 这里只负责页面装配与托管域名。
 async function initMailboxPage() {
   // 套餐视图: 邮箱数上限 / 域名数上限(随 /api/account/aliases/limits 下发)
   try { applyPlanView(await api('/api/account/aliases/limits')); } catch (e) { /* 非关键 */ }
   loadCatchallConfig();
   loadMyAccounts(true);
   renderMyMailboxQuota();
-  loadSavedSharedMailboxes();
   renderDomainAccessSelect();
   await loadDomains();
 }
@@ -25,77 +25,6 @@ function renderMyMailboxQuota() {
   const n = (State.mailAccounts || []).length;
   const max = Number(State.planMaxMailAccounts);
   el.textContent = Number.isFinite(max) && max > 0 ? `已托管 ${n} / ${max} 个邮箱` : `已托管 ${n} 个邮箱`;
-}
-
-/* ============ 查找共享邮箱 ============ */
-async function lookupMailbox() {
-  const input = document.getElementById('lookupMailboxInput');
-  const out = document.getElementById('lookupMailboxResult');
-  const btn = document.getElementById('lookupMailboxBtn');
-  const email = (input.value || '').trim().toLowerCase();
-  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('请输入完整的邮箱地址', 'warning'); return; }
-  if (btn) { btn.disabled = true; btn.textContent = '查找中...'; }
-  out.innerHTML = '<span class="badge badge-gray">查找中...</span>';
-  try {
-    const r = await api('/api/account/mail_accounts/lookup', { method: 'POST', body: { email } });
-    out.innerHTML = `
-      <div class="lookup-ok">
-        <span class="badge badge-success">✓ 可用</span>
-        <span class="mono">${esc(r.email)}</span>
-        <span class="badge badge-gray">${esc(accessLabel(r.access))}</span>
-        ${r.supports_alias ? '<span class="badge badge-success" title="可为该邮箱生成别名">✓ 支持别名</span>' : '<span class="badge badge-gray" title="该邮箱不能生成别名,只能直接选中收信">— 不支持别名</span>'}
-        ${r.is_own ? '<span class="form-hint">这是你自己托管的邮箱</span>'
-                   : '<span class="form-hint">已保存到你的列表,可在「邮件查询」里直接选中收信</span>'}
-      </div>`;
-    if (!r.is_own) toast('已保存共享邮箱', 'success');
-    loadSavedSharedMailboxes();
-    if (typeof loadAvailableAccounts === 'function') loadAvailableAccounts();
-    input.value = '';
-  } catch (err) {
-    out.innerHTML = `<span class="badge badge-danger">✗ 无法使用</span> <span class="form-hint">${esc(err.message)}</span>`;
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '查找'; }
-  }
-}
-
-/* ============ 已保存的共享邮箱 ============ */
-async function loadSavedSharedMailboxes() {
-  const box = document.getElementById('savedSharedMailboxes');
-  if (!box) return;
-  let list = [];
-  try {
-    list = (State.availableAccounts && State.availableAccounts.length)
-      ? State.availableAccounts
-      : await api('/api/account/mail_accounts/available');
-  } catch (err) {
-    box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`;
-    return;
-  }
-  const shared = (list || []).filter(a => a && a.is_own === false);
-  if (!shared.length) {
-    box.innerHTML = '<div class="mail-empty">还没有保存任何共享邮箱。可在上方按地址查找,或使用列表里标为「公开免费」的邮箱。</div>';
-    return;
-  }
-  box.innerHTML = `<div class="table-wrap"><table class="table">
-    <thead><tr><th>邮箱</th><th>托管者</th><th>别名</th><th>策略</th><th>操作</th></tr></thead>
-    <tbody>${shared.map(a => `
-      <tr>
-        <td class="mono">${esc(a.email)}</td>
-        <td>${esc(a.owner || '-')}</td>
-        <td>${aliasSupportBadge(a)}</td>
-        <td><span class="badge badge-gray">${esc(accessLabel(accessOf(a)))}</span></td>
-        <td><button class="btn btn-secondary btn-xs" onclick="unsaveMailbox('${esc(a.id)}','${esc(a.email)}')">取消保存</button></td>
-      </tr>`).join('')}</tbody>
-  </table></div>`;
-}
-
-async function unsaveMailbox(id, email) {
-  try {
-    await api('/api/account/mail_accounts/' + id + '/save', { method: 'DELETE' });
-    toast('已取消保存 ' + email, 'success');
-  } catch (err) { toast(err.message, 'error'); }
-  if (typeof loadAvailableAccounts === 'function') loadAvailableAccounts();
-  loadSavedSharedMailboxes();
 }
 
 /* ============ 托管域名 ============ */

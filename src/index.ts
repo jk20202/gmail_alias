@@ -83,6 +83,7 @@ const ROUTE_TABLE: RouteEntry[] = [
   buildRoute('GET',  '/api/billing',               routes.billingOverview),
   buildRoute('GET',  '/api/billing/orders',        routes.billingOrders),
   buildRoute('POST', '/api/billing/checkout',      routes.billingCheckout),
+  buildRoute('POST', '/api/billing/orders/:id/repay', routes.billingRepay),
   buildRoute('POST', '/api/coupons/validate',      routes.couponValidate),
   buildRoute('GET',  '/api/admin/waffo',           routes.adminWaffoGet),
   buildRoute('PUT',  '/api/admin/waffo',           routes.adminWaffoSave),

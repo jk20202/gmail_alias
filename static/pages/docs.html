@@ -4,6 +4,7 @@
   <div class="doc-layout">
     <nav class="doc-nav" id="docNav">
       <a class="doc-nav-item active" onclick="switchDocPanel('auth')">鉴权方式</a>
+      <a class="doc-nav-item" onclick="switchDocPanel('permission')">权限与越权说明</a>
       <a class="doc-nav-item" onclick="switchDocPanel('fetch')"><span class="method-tag" style="background:#0ea5e9;color:#fff">POST</span>查询邮件</a>
       <a class="doc-nav-item" onclick="switchDocPanel('markread')"><span class="method-tag" style="background:#0ea5e9;color:#fff">POST</span>标记已读</a>
       <a class="doc-nav-item" onclick="switchDocPanel('poll')"><span class="method-tag" style="background:#16a34a;color:#fff">GET</span>触发推送</a>
@@ -16,8 +17,41 @@
       <div class="doc-section">
         <h4>鉴权方式</h4>
         <div class="card card-body">
-          <p style="margin-bottom:0"><strong>API Key 认证</strong> — 编程调用时在 URL 上携带查询参数 <code class="mono">?key=&lt;your_api_key&gt;</code>。当前账号的 API Key 可在「我的账户」页重新生成。</p>
+          <p><strong>所有接口都必须携带 API Key</strong>。编程调用时在 URL 上携带查询参数 <code class="mono">?key=&lt;your_api_key&gt;</code>；缺少或无效的 Key 一律返回 <code class="mono">401 Unauthorized</code>。</p>
+          <p style="margin-bottom:0">当前账号的 API Key 可在「我的账户 → API Key」处查看与重新生成（重新生成后旧 Key 立即失效）。<strong>查询邮件、标记已读、触发推送三类接口都需要 Key</strong>，且服务端会把请求中的邮箱逐一校验是否属于该 Key 对应的账号——详见左侧「权限与越权说明」。</p>
         </div>
+      </div>
+      <div class="doc-section">
+        <h4>基础地址</h4>
+        <div class="card card-body">
+          <p style="margin-bottom:0"><code class="mono">https://koola.cc.cd</code>　统一返回格式 <code class="mono">{ code, msg, data }</code>，<code class="mono">code=0</code> 为成功；<code class="mono">code≠0</code> 时读 <code class="mono">msg</code> 获取中文错误原因。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="doc-panel" id="panel-permission">
+      <div class="doc-section">
+        <h4>权限与越权说明</h4>
+        <div class="card card-body">
+          <p>系统对所有涉及邮箱的接口做<strong>三层校验</strong>，任何一层不通过都会返回「未找到对应邮箱或无权使用」——不存在与无权限返回同一句话，不暴露邮箱是否存在。</p>
+          <ol style="line-height:1.9;margin-bottom:12px">
+            <li><strong>身份校验</strong>：请求必须带有效 API Key，Key 唯一对应一个账号（Session 页面操作走登录态，规则相同）。</li>
+            <li><strong>归属校验</strong>：目标邮箱必须<strong>属于该 Key 的账号</strong>，或该账号<strong>有权使用</strong>（邮箱托管者把策略设为「公开免费」；或「仅订阅用户」且当前订阅有效）。私有邮箱、订阅已过期的专属邮箱一律拒绝。</li>
+            <li><strong>存活校验</strong>：邮箱必须处于<strong>生效状态</strong>（<code class="mono">status=active</code>）。被管理员停用、或健康检查判定失效（MX / IMAP 验证失败）的邮箱，即使归属正确也拒绝查询。</li>
+          </ol>
+          <p style="margin-bottom:0"><strong>共享邮箱的读信边界</strong>：别人的邮箱即便你有权使用，也<strong>只能查询 / 标记投递到「你自己名下别名」的邮件</strong>，不能整箱读取主邮箱直收或其他用户别名的邮件。用自己的主邮箱地址查询自己的邮箱则不受此限制。创建别名时同样校验：目标邮箱必须属于你或你有权使用、处于生效状态，且邮箱域名未被列入「不支持别名」清单。</p>
+        </div>
+      </div>
+      <div class="doc-section">
+        <h4>常见错误</h4>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>HTTP</th><th>说明</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">401</td><td>缺少 / 无效 Key，或 Key 已重新生成</td><td>到「我的账户」复制最新 Key</td></tr>
+            <tr><td class="mono">400</td><td>参数错误（如缺少 <code class="mono">to</code>）</td><td>按接口参数表补齐必填字段</td></tr>
+            <tr><td class="mono">200 + code≠0</td><td>邮箱不存在、无权限、已停用 / 失效</td><td>检查 <code class="mono">to</code> 是否为你有权使用的生效邮箱</td></tr>
+          </tbody>
+        </table></div>
       </div>
     </div>
 
@@ -26,7 +60,7 @@
         <h4>查询邮件</h4>
         <div class="endpoint">
     <span class="method m-post">POST</span><span class="path">/api/email/fetch?key=YOUR_API_KEY</span>
-    <div class="desc">按收件地址(含别名)查询邮件,支持多维筛选与全文搜索</div>
+    <div class="desc">按收件地址(含别名)查询邮件，支持多维筛选与全文搜索。仅返回该 Key 账号有权使用且处于生效状态的邮箱邮件；查询他人共享邮箱时仅限自己名下别名。</div>
   </div>
         <h5>请求参数</h5>
         <div class="table-wrap"><table class="table">
@@ -40,8 +74,8 @@
     <button class="tab" onclick="switchCodeTab(this, 'python')">Python</button>
   </div>
   <div class="code-pane curl"><div class="code-block-wrap">
-  <button class="copy-btn" onclick="copyCode(this, &quot;curl -X POST \&quot;https://your-worker.workers.dev/api/email/fetch?key=YOUR_API_KEY\&quot; \\\n  -H \&quot;Content-Type: application/json\&quot; \\\n  -d '{\n    \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,\n    \&quot;unseen\&quot;: true,\n    \&quot;limit\&quot;: 20\n  }'&quot;)">复制</button>
-  <pre class="code-block"><code>curl -X POST &quot;https://your-worker.workers.dev/api/email/fetch?key=YOUR_API_KEY&quot; \
+  <button class="copy-btn" onclick="copyCode(this, &quot;curl -X POST \&quot;https://koola.cc.cd/api/email/fetch?key=YOUR_API_KEY\&quot; \\\n  -H \&quot;Content-Type: application/json\&quot; \\\n  -d '{\n    \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,\n    \&quot;unseen\&quot;: true,\n    \&quot;limit\&quot;: 20\n  }'&quot;)">复制</button>
+  <pre class="code-block"><code>curl -X POST &quot;https://koola.cc.cd/api/email/fetch?key=YOUR_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d &#39;{
     &quot;to&quot;: &quot;user+site@gmail.com&quot;,
@@ -50,10 +84,10 @@
   }&#39;</code></pre>
 </div></div>
   <div class="code-pane python" style="display:none"><div class="code-block-wrap">
-  <button class="copy-btn" onclick="copyCode(this, &quot;import requests\n\nAPI_BASE = \&quot;https://your-worker.workers.dev\&quot;\nAPI_KEY = \&quot;YOUR_API_KEY\&quot;\n\n# 查询别名邮箱的未读邮件\nresp = requests.post(\n    f\&quot;{API_BASE}/api/email/fetch\&quot;,\n    params={\&quot;key\&quot;: API_KEY},\n    json={\n        \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,     # 别名邮箱地址\n        \&quot;sender\&quot;: \&quot;\&quot;,                    # 可选: 按发件人筛选\n        \&quot;subject\&quot;: \&quot;\&quot;,                   # 可选: 按主题筛选\n        \&quot;keyword\&quot;: \&quot;验证码\&quot;,              # 可选: 全文搜索\n        \&quot;unseen\&quot;: True,                  # 可选: 仅未读邮件\n        \&quot;limit\&quot;: 20,                     # 可选: 返回数量, 默认 50, 上限 100\n        # \&quot;start_time\&quot;: \&quot;2026-01-01T00:00:00Z\&quot;,\n        # \&quot;end_time\&quot;:   \&quot;2026-07-08T00:00:00Z\&quot;,\n    },\n    timeout=30,\n)\ndata = resp.json()\nif data[\&quot;code\&quot;] != 0:\n    raise RuntimeError(data[\&quot;msg\&quot;])\n\nresult = data[\&quot;data\&quot;]\nprint(f\&quot;共 {result['total']} 封邮件\&quot;)\nfor mail in result[\&quot;emails\&quot;]:\n    print(f\&quot;- [{mail['date']}] {mail['subject']}  from {mail['from']}\&quot;)\n    print(f\&quot;  正文: {mail['body'][:200]}\&quot;)&quot;)">复制</button>
+  <button class="copy-btn" onclick="copyCode(this, &quot;import requests\n\nAPI_BASE = \&quot;https://koola.cc.cd\&quot;\nAPI_KEY = \&quot;YOUR_API_KEY\&quot;\n\n# 查询别名邮箱的未读邮件\nresp = requests.post(\n    f\&quot;{API_BASE}/api/email/fetch\&quot;,\n    params={\&quot;key\&quot;: API_KEY},\n    json={\n        \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,     # 别名邮箱地址\n        \&quot;sender\&quot;: \&quot;\&quot;,                    # 可选: 按发件人筛选\n        \&quot;subject\&quot;: \&quot;\&quot;,                   # 可选: 按主题筛选\n        \&quot;keyword\&quot;: \&quot;验证码\&quot;,              # 可选: 全文搜索\n        \&quot;unseen\&quot;: True,                  # 可选: 仅未读邮件\n        \&quot;limit\&quot;: 20,                     # 可选: 返回数量, 默认 50, 上限 100\n        # \&quot;start_time\&quot;: \&quot;2026-01-01T00:00:00Z\&quot;,\n        # \&quot;end_time\&quot;:   \&quot;2026-07-08T00:00:00Z\&quot;,\n    },\n    timeout=30,\n)\ndata = resp.json()\nif data[\&quot;code\&quot;] != 0:\n    raise RuntimeError(data[\&quot;msg\&quot;])\n\nresult = data[\&quot;data\&quot;]\nprint(f\&quot;共 {result['total']} 封邮件\&quot;)\nfor mail in result[\&quot;emails\&quot;]:\n    print(f\&quot;- [{mail['date']}] {mail['subject']}  from {mail['from']}\&quot;)\n    print(f\&quot;  正文: {mail['body'][:200]}\&quot;)&quot;)">复制</button>
   <pre class="code-block"><code>import requests
 
-API_BASE = &quot;https://your-worker.workers.dev&quot;
+API_BASE = &quot;https://koola.cc.cd&quot;
 API_KEY = &quot;YOUR_API_KEY&quot;
 
 # 查询别名邮箱的未读邮件
@@ -121,7 +155,7 @@ for mail in result[&quot;emails&quot;]:
         <h4>标记邮件已读</h4>
         <div class="endpoint">
     <span class="method m-post">POST</span><span class="path">/api/email/mark_read?key=YOUR_API_KEY</span>
-    <div class="desc">把符合条件的邮件标记为已读</div>
+    <div class="desc">把符合条件的邮件标记为已读。与查询接口一样校验邮箱归属、存活状态；对他人共享邮箱只能标记自己名下别名的邮件。</div>
   </div>
         <h5>请求参数</h5>
         <div class="table-wrap"><table class="table">
@@ -135,8 +169,8 @@ for mail in result[&quot;emails&quot;]:
     <button class="tab" onclick="switchCodeTab(this, 'python')">Python</button>
   </div>
   <div class="code-pane curl"><div class="code-block-wrap">
-  <button class="copy-btn" onclick="copyCode(this, &quot;curl -X POST \&quot;https://your-worker.workers.dev/api/email/mark_read?key=YOUR_API_KEY\&quot; \\\n  -H \&quot;Content-Type: application/json\&quot; \\\n  -d '{\n    \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,\n    \&quot;sender\&quot;: \&quot;noreply@example.com\&quot;\n  }'&quot;)">复制</button>
-  <pre class="code-block"><code>curl -X POST &quot;https://your-worker.workers.dev/api/email/mark_read?key=YOUR_API_KEY&quot; \
+  <button class="copy-btn" onclick="copyCode(this, &quot;curl -X POST \&quot;https://koola.cc.cd/api/email/mark_read?key=YOUR_API_KEY\&quot; \\\n  -H \&quot;Content-Type: application/json\&quot; \\\n  -d '{\n    \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,\n    \&quot;sender\&quot;: \&quot;noreply@example.com\&quot;\n  }'&quot;)">复制</button>
+  <pre class="code-block"><code>curl -X POST &quot;https://koola.cc.cd/api/email/mark_read?key=YOUR_API_KEY&quot; \
   -H &quot;Content-Type: application/json&quot; \
   -d &#39;{
     &quot;to&quot;: &quot;user+site@gmail.com&quot;,
@@ -144,10 +178,10 @@ for mail in result[&quot;emails&quot;]:
   }&#39;</code></pre>
 </div></div>
   <div class="code-pane python" style="display:none"><div class="code-block-wrap">
-  <button class="copy-btn" onclick="copyCode(this, &quot;import requests\n\nAPI_BASE = \&quot;https://your-worker.workers.dev\&quot;\nAPI_KEY = \&quot;YOUR_API_KEY\&quot;\n\n# 把指定发件人发来的邮件标记为已读\nresp = requests.post(\n    f\&quot;{API_BASE}/api/email/mark_read\&quot;,\n    params={\&quot;key\&quot;: API_KEY},\n    json={\n        \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,       # 必填: 别名邮箱\n        \&quot;sender\&quot;: \&quot;noreply@example.com\&quot;,   # 可选: 仅标记该发件人\n        # \&quot;subject\&quot;: \&quot;验证码\&quot;,             # 可选: 仅标记含该主题的邮件\n    },\n    timeout=30,\n)\ndata = resp.json()\nif data[\&quot;code\&quot;] != 0:\n    raise RuntimeError(data[\&quot;msg\&quot;])\n\nprint(f\&quot;已标记 {data['data']['marked']} 封邮件为已读\&quot;)&quot;)">复制</button>
+  <button class="copy-btn" onclick="copyCode(this, &quot;import requests\n\nAPI_BASE = \&quot;https://koola.cc.cd\&quot;\nAPI_KEY = \&quot;YOUR_API_KEY\&quot;\n\n# 把指定发件人发来的邮件标记为已读\nresp = requests.post(\n    f\&quot;{API_BASE}/api/email/mark_read\&quot;,\n    params={\&quot;key\&quot;: API_KEY},\n    json={\n        \&quot;to\&quot;: \&quot;user+site@gmail.com\&quot;,       # 必填: 别名邮箱\n        \&quot;sender\&quot;: \&quot;noreply@example.com\&quot;,   # 可选: 仅标记该发件人\n        # \&quot;subject\&quot;: \&quot;验证码\&quot;,             # 可选: 仅标记含该主题的邮件\n    },\n    timeout=30,\n)\ndata = resp.json()\nif data[\&quot;code\&quot;] != 0:\n    raise RuntimeError(data[\&quot;msg\&quot;])\n\nprint(f\&quot;已标记 {data['data']['marked']} 封邮件为已读\&quot;)&quot;)">复制</button>
   <pre class="code-block"><code>import requests
 
-API_BASE = &quot;https://your-worker.workers.dev&quot;
+API_BASE = &quot;https://koola.cc.cd&quot;
 API_KEY = &quot;YOUR_API_KEY&quot;
 
 # 把指定发件人发来的邮件标记为已读
@@ -187,7 +221,7 @@ print(f&quot;已标记 {data[&#39;data&#39;][&#39;marked&#39;]} 封邮件为已�
         <h4>触发 Webhook 推送</h4>
         <div class="endpoint">
     <span class="method m-get">GET</span><span class="path">/api/webhook/poll?key=YOUR_API_KEY&amp;account_id=ACCOUNT_ID</span>
-    <div class="desc">主动触发一次轮询:系统会拉取该邮箱最近 10 分钟邮件并推送到订阅的回调 URL</div>
+    <div class="desc">主动触发一次轮询：系统会拉取该邮箱最近 10 分钟邮件并推送到订阅的回调 URL。<code class="mono">account_id</code> 必须属于该 Key 的账号，否则返回 403。</div>
   </div>
         <h5>请求参数</h5>
         <div class="table-wrap"><table class="table">
@@ -201,14 +235,14 @@ print(f&quot;已标记 {data[&#39;data&#39;][&#39;marked&#39;]} 封邮件为已�
     <button class="tab" onclick="switchCodeTab(this, 'python')">Python</button>
   </div>
   <div class="code-pane curl"><div class="code-block-wrap">
-  <button class="copy-btn" onclick="copyCode(this, &quot;curl \&quot;https://your-worker.workers.dev/api/webhook/poll?key=YOUR_API_KEY&amp;account_id=ACCOUNT_ID\&quot;&quot;)">复制</button>
-  <pre class="code-block"><code>curl &quot;https://your-worker.workers.dev/api/webhook/poll?key=YOUR_API_KEY&amp;account_id=ACCOUNT_ID&quot;</code></pre>
+  <button class="copy-btn" onclick="copyCode(this, &quot;curl \&quot;https://koola.cc.cd/api/webhook/poll?key=YOUR_API_KEY&amp;account_id=ACCOUNT_ID\&quot;&quot;)">复制</button>
+  <pre class="code-block"><code>curl &quot;https://koola.cc.cd/api/webhook/poll?key=YOUR_API_KEY&amp;account_id=ACCOUNT_ID&quot;</code></pre>
 </div></div>
   <div class="code-pane python" style="display:none"><div class="code-block-wrap">
-  <button class="copy-btn" onclick="copyCode(this, &quot;import requests\n\nAPI_BASE = \&quot;https://your-worker.workers.dev\&quot;\nAPI_KEY = \&quot;YOUR_API_KEY\&quot;\nACCOUNT_ID = \&quot;your-account-id\&quot;   # 在「我的账户」页可查看\n\n# 主动触发一次轮询: 系统会拉取最近 10 分钟邮件并推送到订阅的回调 URL\nresp = requests.get(\n    f\&quot;{API_BASE}/api/webhook/poll\&quot;,\n    params={\&quot;key\&quot;: API_KEY, \&quot;account_id\&quot;: ACCOUNT_ID},\n    timeout=30,\n)\ndata = resp.json()\nif data[\&quot;code\&quot;] != 0:\n    raise RuntimeError(data[\&quot;msg\&quot;])\n\nresult = data[\&quot;data\&quot;]\nprint(f\&quot;本次推送 {result['pushed']} 个订阅, 失败 {len(result['errors'])} 个\&quot;)&quot;)">复制</button>
+  <button class="copy-btn" onclick="copyCode(this, &quot;import requests\n\nAPI_BASE = \&quot;https://koola.cc.cd\&quot;\nAPI_KEY = \&quot;YOUR_API_KEY\&quot;\nACCOUNT_ID = \&quot;your-account-id\&quot;   # 在「我的账户」页可查看\n\n# 主动触发一次轮询: 系统会拉取最近 10 分钟邮件并推送到订阅的回调 URL\nresp = requests.get(\n    f\&quot;{API_BASE}/api/webhook/poll\&quot;,\n    params={\&quot;key\&quot;: API_KEY, \&quot;account_id\&quot;: ACCOUNT_ID},\n    timeout=30,\n)\ndata = resp.json()\nif data[\&quot;code\&quot;] != 0:\n    raise RuntimeError(data[\&quot;msg\&quot;])\n\nresult = data[\&quot;data\&quot;]\nprint(f\&quot;本次推送 {result['pushed']} 个订阅, 失败 {len(result['errors'])} 个\&quot;)&quot;)">复制</button>
   <pre class="code-block"><code>import requests
 
-API_BASE = &quot;https://your-worker.workers.dev&quot;
+API_BASE = &quot;https://koola.cc.cd&quot;
 API_KEY = &quot;YOUR_API_KEY&quot;
 ACCOUNT_ID = &quot;your-account-id&quot;   # 在「我的账户」页可查看
 

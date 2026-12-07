@@ -21,6 +21,7 @@ import { setMxResolver } from '../src/domains';
 import { setImapTester } from '../src/routes';
 import { testImapConnection, syncImapAccounts } from './imap';
 import { setVerifyImapTester, verifyHostingTargets } from '../src/verify';
+import { syncPendingOrders } from '../src/waffo';
 import { networkInterfaces } from 'node:os';
 
 // 出站 URL 校验需要真实 DNS 解析(防 SSRF);把本机所有网卡地址与站点自身域名也列为「不可回调」
@@ -86,6 +87,10 @@ async function main(): Promise<void> {
     void verifyHostingTargets(env).then(r => {
       if (r.checked) console.log(`[verify] 检查 ${r.checked} 个托管目标,失效 ${r.failed} 个`);
     }).catch(e => console.error('[verify] 检查异常:', (e as Error).message));
+    // 待支付订单状态同步:webhook 之外的兜底,付款成功但回调丢失时也能自动更新
+    void syncPendingOrders(env).then(r => {
+      if (r.paid || r.expired) console.log(`[waffo] 订单同步:已支付 ${r.paid},已过期 ${r.expired}`);
+    }).catch(e => console.error('[waffo] 订单同步异常:', (e as Error).message));
   }, CRON_INTERVAL_MS);
   // HTTP 服务本身会让进程保活;定时器不占用事件循环,方便收到信号后干净退出
   (timer as unknown as { unref?: () => void }).unref?.();

@@ -62,15 +62,17 @@ export async function markEmailsRead(env: Env, accountId: string, ids: string[])
   return await markEmailRead(env, owned);
 }
 
-// 兼容旧签名:按发件人 + 主题批量标记已读(仍限定在该邮箱内)
+// 兼容旧签名:按发件人 + 主题批量标记已读(仍限定在该邮箱内)。
+// aliasId 可选:传入后只允许标记该别名下的邮件(共享邮箱越权防护,与查询接口一致)。
 export async function markEmailsReadBySender(
-  env: Env, accountId: string, sender?: string, subject?: string,
+  env: Env, accountId: string, sender?: string, subject?: string, aliasId?: string | null,
 ): Promise<number> {
-  if (!sender && !subject) return 0;
+  if (!sender && !subject && !aliasId) return 0;
   const where: string[] = ['account_id = ?'];
   const binds: any[] = [accountId];
   if (sender) { where.push('from_address LIKE ?'); binds.push(`%${sender}%`); }
   if (subject) { where.push('subject LIKE ?'); binds.push(`%${subject}%`); }
+  if (aliasId) { where.push('alias_id = ?'); binds.push(aliasId); }
   const { results } = await env.DB.prepare(
     `SELECT id FROM emails WHERE ${where.join(' AND ')}`
   ).bind(...binds).all<{ id: string }>();

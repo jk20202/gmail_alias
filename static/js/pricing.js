@@ -257,9 +257,11 @@ async function startCheckout(period) {
 }
 
 const ORDER_STATUS = {
-  created: ['待支付', 'badge-gray'],
+  created: ['待支付', 'badge-warning'],
   paid: ['已支付', 'badge-success'],
   expired: ['已过期', 'badge-gray'],
+  canceled: ['已取消', 'badge-gray'],
+  past_due: ['付款逾期', 'badge-warning'],
   refunded: ['已退款', 'badge-danger'],
   failed: ['失败', 'badge-danger'],
 };
@@ -268,9 +270,10 @@ function renderOrders(list) {
   if (!box) return;
   if (!list.length) { box.innerHTML = '<div class="mail-empty">还没有订单</div>'; return; }
   box.innerHTML = `<table class="table">
-    <thead><tr><th>订单号</th><th>类型</th><th>金额</th><th>状态</th><th>创建时间</th><th>支付时间</th><th>有效期至</th></tr></thead>
+    <thead><tr><th>订单号</th><th>类型</th><th>金额</th><th>状态</th><th>创建时间</th><th>支付时间</th><th>有效期至</th><th>操作</th></tr></thead>
     <tbody>${list.map(o => {
       const st = ORDER_STATUS[o.status] || [o.status || '-', 'badge-gray'];
+      const canPay = o.status === 'created';
       return `<tr>
         <td class="mono" style="font-size:12px">${esc(o.id)}</td>
         <td>${o.period === 'year' ? '年付' : '月付'}</td>
@@ -279,7 +282,23 @@ function renderOrders(list) {
         <td class="mono">${fmtTime(o.created_at)}</td>
         <td class="mono">${o.paid_at ? fmtTime(o.paid_at) : '—'}</td>
         <td class="mono">${o.expires_at ? fmtTime(o.expires_at) : '—'}</td>
+        <td>${canPay ? `<button class="btn btn-sm btn-primary" id="repay-${esc(o.id)}" onclick="repayOrder('${esc(o.id)}')">继续支付</button>` : '—'}</td>
       </tr>`;
     }).join('')}</tbody>
   </table>`;
+}
+
+// 待支付订单续付:重新生成结账链接(旧链接 24h 过期),成功后跳转
+async function repayOrder(id) {
+  const btn = document.getElementById('repay-' + id);
+  if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
+  try {
+    const r = await api('/api/billing/orders/' + encodeURIComponent(id) + '/repay', { method: 'POST', body: {} });
+    if (!r || !r.url) throw new Error('未返回结账地址');
+    toast('正在跳转到支付页面…', 'info');
+    location.href = r.url;
+  } catch (err) {
+    toast(err.message, 'error', 6000);
+    if (btn) { btn.disabled = false; btn.textContent = '继续支付'; }
+  }
 }

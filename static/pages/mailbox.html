@@ -1,5 +1,5 @@
 <div class="page-title">托管邮箱</div>
-<div class="page-desc">把自己的主邮箱接进来统一收信、查找并保存共享邮箱、托管自己的域名</div>
+<div class="page-desc">管理自己托管的邮箱与域名。别人共享出来的邮箱在「邮件 → 创建别名」时即可直接选用，无需在这里保存。</div>
 
 <div class="card-stack">
   <!--
@@ -25,31 +25,6 @@
         <span class="form-hint" id="myMailboxQuota" style="margin-left:auto; align-self:center"></span>
       </div>
       <div id="myAccounts"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
-    </div>
-  </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <div class="card-header"><h3>查找共享邮箱</h3></div>
-      <div class="card-body">
-        <p class="form-hint" style="margin-bottom:10px">
-          「公开免费」的邮箱会直接出现在邮件页的可选列表里。「仅订阅用户」的邮箱出于隐私<b>不会出现在任何列表</b>，
-          知道地址的话在这里输入即可查找并保存到自己的列表（每次使用仍会校验权限）。
-        </p>
-        <div style="display:flex; gap:8px">
-          <input type="email" id="lookupMailboxInput" class="form-control mono" placeholder="someone@example.com" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();lookupMailbox();}">
-          <button class="btn btn-secondary" id="lookupMailboxBtn" onclick="lookupMailbox()" style="white-space:nowrap">查找</button>
-        </div>
-        <div id="lookupMailboxResult" style="margin-top:10px"></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header"><h3>已保存的共享邮箱</h3></div>
-      <div class="card-body">
-        <p class="form-hint" style="margin-bottom:10px">由其他用户托管、你有权使用的邮箱。取消保存只是从你的列表移除，不影响邮箱本身。</p>
-        <div id="savedSharedMailboxes"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
-      </div>
     </div>
   </div>
 

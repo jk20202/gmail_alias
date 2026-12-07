@@ -582,7 +582,18 @@ export async function waffoRemoteStatus(env: Env): Promise<Record<string, unknow
 
 // ============ 下单 ============
 // 创建托管结账会话,返回结账页 URL;本地落一条 created 订单,回调按 metadata.user_id / 订单号找回用户
-export async function createCheckout(env: Env, userId: string, period: db.BillingPeriod, buyerEmail?: string | null, promotionCode?: string | null): Promise<{ url: string; orderId: string }> {
+function checkoutSessionInfo(data: Record<string, any>): db.CheckoutInfo {
+  return {
+    checkoutUrl: data?.checkoutUrl || data?.checkout_url || null,
+    sessionId: data?.sessionId || data?.session_id || null,
+    expiresAt: data?.expiresAt || data?.expires_at || null,
+  };
+}
+
+// 真正创建 Waffo 结账会话,返回会话信息(不落本地订单)。
+async function newCheckoutSession(
+  env: Env, userId: string, period: db.BillingPeriod, promotionCode?: string | null,
+): Promise<{ url: string; info: db.CheckoutInfo; productId: string; amount: string; currency: string }> {
   const cfg = await getWaffoConfig(env);
   if (!waffoReady(cfg)) throw new Error('站长尚未开通在线支付');
   const pricing = peekAppConfig(env).pricing;
@@ -599,7 +610,6 @@ export async function createCheckout(env: Env, userId: string, period: db.Billin
     metadata: { user_id: userId },
     orderMerchantExternalId: (USER_EXT_PREFIX + userId).slice(0, 128),
   };
-  if (buyerEmail && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(buyerEmail)) payload.buyerEmail = buyerEmail;
   // 优惠券:用户填了码就锁定它(不允许在 Waffo 结账页更换);没填则打开结账页的码输入框。
   // promotionCode 与 couponId / allowPromotionCodes 互斥,不能同时传。
   const code = (promotionCode || '').trim();
@@ -607,13 +617,110 @@ export async function createCheckout(env: Env, userId: string, period: db.Billin
   else payload.allowPromotionCodes = true;
   const r = await waffoRequest(env, 'POST', CREATE_SESSION_PATH, payload);
   const data = r?.data && typeof r.data === 'object' ? r.data : r;
-  const url = data?.checkoutUrl || data?.checkout_url;
-  if (!url) throw new Error('创建结账会话失败: ' + JSON.stringify(r).slice(0, 300));
-  const order = await db.createOrder(
-    env, userId, period, productId,
-    money(period === 'year' ? pricing.yearly_price : pricing.monthly_price), pricing.currency,
-  );
-  return { url: String(url), orderId: order.id };
+  const info = checkoutSessionInfo(data);
+  if (!info.checkoutUrl) throw new Error('创建结账会话失败: ' + JSON.stringify(r).slice(0, 300));
+  return {
+    url: String(info.checkoutUrl), info, productId,
+    amount: money(period === 'year' ? pricing.yearly_price : pricing.monthly_price),
+    currency: pricing.currency,
+  };
+}
+
+export async function createCheckout(env: Env, userId: string, period: db.BillingPeriod, buyerEmail?: string | null, promotionCode?: string | null): Promise<{ url: string; orderId: string }> {
+  const s = await newCheckoutSession(env, userId, period, promotionCode);
+  // 把会话信息一起落库 —— 这是续付链接与状态同步的基础。
+  const order = await db.createOrder(env, userId, period, s.productId, s.amount, s.currency, s.info);
+  return { url: s.url, orderId: order.id };
+}
+
+// 为待支付订单重新生成结账链接(旧会话 24h 过期后用户可继续支付)。
+// 只更新会话信息,不新建订单 —— 订单号、金额、套餐、优惠券锁定保持不变。
+export async function recreateCheckout(
+  env: Env, order: db.OrderRow, promotionCode?: string | null,
+): Promise<{ url: string; expiresAt: string | null }> {
+  const s = await newCheckoutSession(env, order.user_id, order.period, promotionCode);
+  await db.updateOrderCheckout(env, order.id, s.info);
+  return { url: s.url, expiresAt: s.info.expiresAt || null };
+}
+
+// 主动同步待支付订单状态:按 externalId(ma-user-<userId>)反查平台订阅订单,
+// 已支付的复用 handleWaffoEvent 的授权逻辑发放权益,会话过期的本地标记 expired。
+// 返回 { checked, paid, expired }。
+export async function syncPendingOrders(env: Env): Promise<{ checked: number; paid: number; expired: number }> {
+  const pending = await db.listPendingOrders(env);
+  const result = { checked: pending.length, paid: 0, expired: 0 };
+  if (!pending.length) return result;
+  const cfg = await getWaffoConfig(env);
+  if (!waffoReady(cfg)) return result;
+
+  // 按用户分组,每个用户一次 GraphQL 查询(用 externalId 精确匹配)
+  const byUser = new Map<string, db.OrderRow[]>();
+  for (const o of pending) {
+    if (!byUser.has(o.user_id)) byUser.set(o.user_id, []);
+    byUser.get(o.user_id)!.push(o);
+  }
+  const now = Date.now();
+  for (const [userId, orders] of byUser) {
+    let platformOrders: Record<string, any>[] = [];
+    try {
+      const data = await waffoGraphql(env,
+        `query ($ext: StringFilter) { subscriptionOrders(limit: 50, filter: { orderMerchantExternalId: $ext }) {
+          id status billingPeriod currentPeriodEnd createdAt productId orderMerchantExternalId metadata
+        } }`,
+        { ext: { eq: USER_EXT_PREFIX + userId } });
+      platformOrders = (data?.subscriptionOrders || []) as Record<string, any>[];
+    } catch (e) {
+      console.error('[waffo] syncPendingOrders query failed:', (e as Error).message);
+      continue;
+    }
+    const paidPlatform = platformOrders.filter(po =>
+      ['active', 'paid', 'trialing', 'succeeded'].includes(String(po.status || '').toLowerCase()));
+    const claimed = new Set<string>(); // 已配对到本地订单的平台订单号,避免一个平台订单授权多笔
+    for (const order of orders) {
+      // 会话已过期且平台上没有对应订单 —— 标记 expired(仍可续付重新生成链接)
+      const sessionExpired = !!order.checkout_expires_at && Date.parse(order.checkout_expires_at) < now;
+      const localTs = Date.parse(order.created_at) || 0;
+      // 时间就近配对:选创建时间离本地订单最近、且尚未被认领的平台订单
+      const platformPaid = paidPlatform
+        .filter(po => !claimed.has(String(po.id)))
+        .sort((a, b) => Math.abs((Date.parse(a.createdAt) || 0) - localTs) - Math.abs((Date.parse(b.createdAt) || 0) - localTs))[0];
+      if (platformPaid) {
+        claimed.add(String(platformPaid.id));
+        // 先把本地订单精确绑定到平台订单号:handleWaffoEvent 的 upsert 才能更新原订单而不是新建
+        await db.bindOrderWaffoId(env, order.id, String(platformPaid.id));
+        // 构造一个合成事件,交给统一事件处理器发放权益(它自带幂等去重)
+        const ev = {
+          id: 'sync-order-' + platformPaid.id,
+          eventType: 'subscription.activated',
+          eventId: String(platformPaid.id),
+          data: {
+            orderId: String(platformPaid.id),
+            billingPeriod: platformPaid.billingPeriod,
+            productId: platformPaid.productId,
+            currentPeriodEnd: platformPaid.currentPeriodEnd,
+            // 以本地 userId 为准:平台 metadata 可能缺失,externalId 已精确锁定用户
+            orderMetadata: { ...(safeParseMeta(platformPaid.metadata) || {}), user_id: userId },
+            orderMerchantExternalId: USER_EXT_PREFIX + userId,
+          },
+        };
+        try {
+          const r = await handleWaffoEvent(env, ev);
+          if (!String(r).startsWith('duplicate') && r !== 'no_user') result.paid++;
+        } catch (e) {
+          console.error('[waffo] sync grant failed:', (e as Error).message);
+        }
+      } else if (sessionExpired) {
+        await db.setOrderStatus(env, order.id, 'expired');
+        result.expired++;
+      }
+    }
+  }
+  return result;
+}
+
+function safeParseMeta(v: unknown): Record<string, unknown> | undefined {
+  if (!v || typeof v !== 'string') return undefined;
+  try { const o = JSON.parse(v); return o && typeof o === 'object' ? o : undefined; } catch { return undefined; }
 }
 
 // ============ 优惠券 / 促销码 ============

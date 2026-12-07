@@ -36,7 +36,7 @@ export const ALIAS_HISTORY_PAGE_SIZE = 10;
 //   users.plan / users.plan_expires_at : 用户套餐(free/pro),到期时间为空 = 不过期
 //   mail_accounts.access               : 三态访问策略 private / public / subscriber,
 //                                        is_public 沦为 access='public' 的兼容镜像
-const SCHEMA_VERSION = '12';
+const SCHEMA_VERSION = '13';
 
 export async function ensureSchema(env: Env): Promise<void> {
   try {
@@ -317,6 +317,17 @@ export async function ensureSchema(env: Env): Promise<void> {
     'CREATE INDEX IF NOT EXISTS idx_mail_accounts_status ON mail_accounts(status)',
   ]) {
     try { await env.DB.prepare(col).run(); } catch { /* 列/索引已存在 */ }
+  }
+
+  // ===== v13: 订单结账会话信息(用于续付 + 状态同步) =====
+  // create-session 只返回 sessionId / checkoutUrl / expiresAt,不返回平台订单号;
+  // 之前没保存这些,导致待支付订单既无法续付、也无法主动同步状态。
+  for (const col of [
+    'ALTER TABLE orders ADD COLUMN checkout_url TEXT',
+    'ALTER TABLE orders ADD COLUMN checkout_session_id TEXT',
+    'ALTER TABLE orders ADD COLUMN checkout_expires_at TEXT',
+  ]) {
+    try { await env.DB.prepare(col).run(); } catch { /* 列已存在 */ }
   }
 
   try {
@@ -726,19 +737,22 @@ export async function getMailAccountByUserAndEmail(env: Env, userId: string, pro
   ).bind(userId, provider, email).first<MailAccountRow>();
 }
 
-// 列出用户可用的邮箱(自己的 + 公开免费的),不含 token。
-// ⚠ 「仅订阅用户」的邮箱**故意不进这个列表**: 它只能按需校验(lookup / 带 id 直接用),
-//   否则别人翻一遍列表就能把订阅专属邮箱全部收集走。
+// 列出用户可用的邮箱(自己的 + 公开免费的 + 订阅生效时的「仅订阅用户」邮箱),不含 token。
+// v3 收口:共享邮箱在「创建别名」时直接可选,不再需要用户手动「查找 / 保存」。
+// 因此订阅专属邮箱也进这个列表 —— 但**每一个**都逐个过 authz:
+//   免费用户/订阅过期 → authorizeMailAccount 返回 ok=false,自动剔除;
+//   策略已改回 private 的 → 同样剔除。看不到就是看不到,不暴露存在性。
 export async function listAvailableAccounts(env: Env, userId: string): Promise<Array<SafeMailAccount & { owner: string; is_own: boolean }>> {
   const { results } = await env.DB.prepare(
     `SELECT ma.*, u.username AS owner_name, u.id AS owner_id
      FROM mail_accounts ma JOIN users u ON ma.user_id = u.id
      WHERE COALESCE(ma.status, 'active') = 'active'
        AND (ma.user_id = ? OR ma.access = 'public' OR (ma.access IS NULL AND ma.is_public = 1)
+     OR ma.access = 'subscriber'
      OR ma.id IN (SELECT mail_account_id FROM mail_account_saves WHERE user_id = ?))
      ORDER BY ma.created_at`
   ).bind(userId, userId).all<MailAccountRow & { owner_name: string; owner_id: string }>();
-  // 「已保存」的共享邮箱再过一次 authz:策略已改回 private 的自动剔除,订阅过期的看不到 subscriber
+  // 所有共享邮箱逐个过 authz:private 剔除、订阅过期的看不到 subscriber、失效邮箱剔除。
   const out: Array<SafeMailAccount & { owner: string; is_own: boolean }> = [];
   for (const r of results || []) {
     const shared = r.owner_id !== userId && r.access !== 'public' && !(r.access === null && r.is_public === 1);
@@ -2037,14 +2051,21 @@ export async function markEmailRead(env: Env, ids: string[]): Promise<number> {
 export type BillingPeriod = 'month' | 'year';
 
 // 创建一条待支付订单;支付平台回调到达后按 waffo_order_id 回填并置为 paid
+export interface CheckoutInfo {
+  checkoutUrl?: string | null;
+  sessionId?: string | null;
+  expiresAt?: string | null;
+}
 export async function createOrder(
   env: Env, userId: string, period: BillingPeriod, productId: string, amount: string, currency: string,
+  checkout?: CheckoutInfo,
 ): Promise<{ id: string }> {
   const id = 'o' + randomHex(6);
   await env.DB.prepare(
-    `INSERT INTO orders(id, user_id, period, waffo_product_id, amount, currency, status, created_at)
-     VALUES(?,?,?,?,?,?,'created',?)`
-  ).bind(id, userId, period, productId, amount, currency, nowISO()).run();
+    `INSERT INTO orders(id, user_id, period, waffo_product_id, amount, currency, status, created_at, checkout_url, checkout_session_id, checkout_expires_at)
+     VALUES(?,?,?,?,?,?,'created',?,?,?,?)`
+  ).bind(id, userId, period, productId, amount, currency, nowISO(),
+    checkout?.checkoutUrl || null, checkout?.sessionId || null, checkout?.expiresAt || null).run();
   return { id };
 }
 export function validBillingPeriod(v: unknown): v is BillingPeriod { return v === 'month' || v === 'year'; }
@@ -2053,12 +2074,60 @@ export interface OrderRow {
   id: string; user_id: string; period: BillingPeriod; waffo_order_id: string | null;
   waffo_product_id: string | null; amount: string | null; currency: string | null;
   status: string; created_at: string; paid_at: string | null; expires_at: string | null;
+  checkout_url: string | null; checkout_session_id: string | null; checkout_expires_at: string | null;
 }
 
 export async function listOrdersOfUser(env: Env, userId: string): Promise<OrderRow[]> {
   const { results } = await env.DB.prepare(
     'SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 100'
   ).bind(userId).all<OrderRow>();
+  return results || [];
+}
+
+// 按本地订单号查,强制带 user_id —— 防止用户 A 续付/查看用户 B 的订单
+export async function getOrderOfUser(env: Env, userId: string, orderId: string): Promise<OrderRow | null> {
+  return env.DB.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?')
+    .bind(orderId, userId).first<OrderRow>();
+}
+
+// 更新订单的结账会话信息(续付时重新生成链接)
+export async function updateOrderCheckout(
+  env: Env, orderId: string, info: CheckoutInfo,
+): Promise<void> {
+  await env.DB.prepare(
+    'UPDATE orders SET checkout_url = ?, checkout_session_id = ?, checkout_expires_at = ? WHERE id = ?'
+  ).bind(info.checkoutUrl || null, info.sessionId || null, info.expiresAt || null, orderId).run();
+}
+
+// 把本地待支付订单精确绑定到平台订单号(状态同步时先绑定,再走事件授权),
+// 仅当本地尚未绑定任何平台订单号时执行 —— 避免误绑到别的订单。
+export async function bindOrderWaffoId(
+  env: Env, orderId: string, waffoOrderId: string,
+): Promise<boolean> {
+  const r = await env.DB.prepare(
+    `UPDATE orders SET waffo_order_id = ? WHERE id = ? AND waffo_order_id IS NULL`
+  ).bind(waffoOrderId, orderId).run();
+  const ch = (r.meta as { changes?: number | bigint } | undefined)?.changes ?? 0;
+  return Number(ch) > 0;
+}
+
+// 标记订单状态(状态同步用)
+export async function setOrderStatus(
+  env: Env, orderId: string, status: string, paidAt?: string | null, expiresAt?: string | null,
+): Promise<void> {
+  const sets = ['status = ?'];
+  const vals: unknown[] = [status];
+  if (paidAt !== undefined) { sets.push('paid_at = ?'); vals.push(paidAt); }
+  if (expiresAt !== undefined) { sets.push('expires_at = ?'); vals.push(expiresAt); }
+  vals.push(orderId);
+  await env.DB.prepare(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`).bind(...vals).run();
+}
+
+// 列出所有待支付订单(状态同步用,按用户分组)
+export async function listPendingOrders(env: Env): Promise<OrderRow[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM orders WHERE status = 'created' AND user_id IS NOT NULL ORDER BY created_at DESC LIMIT 500"
+  ).all<OrderRow>();
   return results || [];
 }
 

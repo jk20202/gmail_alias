@@ -994,8 +994,20 @@ export async function apiMarkRead(ctx: Ctx): Promise<Response> {
   const available = await db.listAvailableAccounts(ctx.env, user.id);
   const account = resolveAccountByTo({ ...user, mail_accounts: available } as SafeUser, to);
   if (!account) return fail('未找到对应邮箱或无权使用');
+
+  // v3 越权收口:与查询接口(apiFetchEmails)一致 —— 别人的邮箱(公开/订阅共享)
+  // 只能操作「投递到自己名下别名」的邮件,不能拿主邮箱地址整箱标记。
+  let aliasId: string | null = null;
+  if (!(account as unknown as { is_own?: boolean }).is_own) {
+    const aliasRow = await ctx.env.DB.prepare(
+      "SELECT id FROM user_aliases WHERE user_id = ? AND lower(full) = ? AND status <> 'archived'"
+    ).bind(user.id, String(to).trim().toLowerCase()).first<{ id: string }>();
+    if (!aliasRow) return fail(`未找到 ${to} 对应的邮箱或无权使用`);
+    aliasId = aliasRow.id;
+  }
+
   try {
-    const count = await markEmailsReadBySender(ctx.env, account.id, sender, subject);
+    const count = await markEmailsReadBySender(ctx.env, account.id, sender, subject, aliasId);
     await db.addLog(ctx.env, user.id, user.username, to, 'mark_read', `标记${count}封已读`);
     return ok({ marked: count });
   } catch (e) {
@@ -1520,10 +1532,26 @@ function pricingView(cfg: ReturnType<typeof peekAppConfig>) {
   return { ...cfg.pricing };
 }
 
+// 账单页拉取时顺带做一次「待支付订单状态同步」(KV 节流 60s,避免每次请求都打外网)。
+// 这是 webhook 之外的兜底:用户付了款但回调丢失/被墙时,打开账单页就能看到状态更新。
+async function maybeSyncPendingOrders(env: Env): Promise<void> {
+  const KEY = 'waffo_last_order_sync';
+  try {
+    const last = Number(await env.KV.get(KEY) || 0);
+    if (Date.now() - last < 60_000) return;
+    await env.KV.put(KEY, String(Date.now()));
+    const r = await waffo.syncPendingOrders(env);
+    if (r.paid || r.expired) console.log(`[waffo] order sync: paid=${r.paid} expired=${r.expired}`);
+  } catch (e) {
+    console.error('[waffo] order sync error:', (e as Error).message);
+  }
+}
+
 // 定价页一次拉全:套餐现状 + 定价 + 支付是否可用 + 账单
 export async function billingOverview(ctx: Ctx): Promise<Response> {
   const user = await requireSession(ctx);
   const cfg = peekAppConfig(ctx.env);
+  void maybeSyncPendingOrders(ctx.env); // 不阻塞页面渲染
   const [plan, wcfg, orders, limits] = await Promise.all([
     planView(ctx, user.id), waffo.getWaffoConfig(ctx.env), db.listOrdersOfUser(ctx.env, user.id),
     planLimitsFor(ctx.env, user.id),
@@ -1572,6 +1600,31 @@ export async function billingCheckout(ctx: Ctx): Promise<Response> {
     // 优惠券被平台拒绝(过期/次数用完/不适用/码不存在)时给可操作的中文提示
     if (/409|not usable|coupon|promotion/i.test(msg)) return fail('优惠券不可用：请检查券码是否正确、是否过期/用完，或是否适用于当前套餐');
     return fail(msg || '创建支付订单失败');
+  }
+}
+
+// 待支付订单续付:校验订单归属 + 仍为 created,重新生成结账链接。
+// 旧会话 24h 过期后用户点「继续支付」走这里;不新建订单,订单号/金额/套餐不变。
+export async function billingRepay(ctx: Ctx): Promise<Response> {
+  const user = await requireSession(ctx);
+  const id = ctx.url.pathname.split('/').slice(-2, -1)[0];
+  const order = await db.getOrderOfUser(ctx.env, user.id, id);
+  if (!order) return fail('订单不存在', 404);
+  if (order.status !== 'created') return fail('该订单已' + (order.status === 'paid' ? '支付' : '结束'), 409);
+  // 先同步一次状态:平台已支付的话不该再让用户在旧会话上重复付款
+  try {
+    await waffo.syncPendingOrders(ctx.env);
+    const fresh = await db.getOrderOfUser(ctx.env, user.id, id);
+    if (fresh && fresh.status !== 'created') {
+      return fail('该订单已在支付平台完成，请刷新页面查看', 409);
+    }
+  } catch { /* 同步失败不阻断续付 */ }
+  try {
+    const r = await waffo.recreateCheckout(ctx.env, order, ctx.body?.promotion_code);
+    await db.addLog(ctx.env, user.id, user.username, id, 'billing_repay', '重新生成待支付订单的结账链接');
+    return ok({ url: r.url, expires_at: r.expiresAt, order_id: id });
+  } catch (e) {
+    return fail((e as Error).message || '重新生成支付链接失败');
   }
 }
 
