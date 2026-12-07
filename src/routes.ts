@@ -1597,7 +1597,7 @@ export async function adminHostingList(ctx: Ctx): Promise<Response> {
       id: a.id, kind: 'mail_account', target: a.email,
       user_id: a.owner_id, username: a.owner_username,
       status: a.status || 'active', access: a.access || (a.is_public ? 'public' : 'private'),
-      method: HOSTING_METHOD[a.provider] || a.provider,
+      method: String(a.provider) === 'domain' ? '域名 MX 托管 · 附属邮箱' : (HOSTING_METHOD[a.provider] || a.provider),
       provider: a.provider,
       created_at: a.created_at,
       verified_at: a.verified_at || null,

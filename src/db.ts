@@ -101,14 +101,17 @@ export async function ensureSchema(env: Env): Promise<void> {
   // 旧订阅数据回填:老库每条 webhook 只有一个 mail_account_id + scope,
   // 迁成 webhook_targets 一行。必须在 DROP COLUMN 之前做,否则老数据丢失。
   // 幂等(INSERT OR IGNORE),重复执行无副作用。
-  try {
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO webhook_targets(webhook_id, mail_account_id, scope)
-       SELECT id, mail_account_id, COALESCE(NULLIF(scope,''), 'alias_all')
-         FROM webhooks
-        WHERE mail_account_id IS NOT NULL AND mail_account_id != ''`
-    ).run();
-  } catch { /* 旧列已不存在或表已清理,忽略 */ }
+  // 新库没有这些旧列;先探测再执行,否则每次启动都会在日志里刷三条 "no such column"。
+  if (await hasLegacyWebhookAccountColumn(env)) {
+    try {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO webhook_targets(webhook_id, mail_account_id, scope)
+         SELECT id, mail_account_id, COALESCE(NULLIF(scope,''), 'alias_all')
+           FROM webhooks
+          WHERE mail_account_id IS NOT NULL AND mail_account_id != ''`
+      ).run();
+    } catch { /* 旧列已不存在或表已清理,忽略 */ }
+  }
 
   // 老订阅若落到了已被删除的邮箱上(外键失效行),回填后 targets 仍为空,
   // 前端会显示为「未选择邮箱」。这里不做额外处理,交给用户在界面上重新勾选。
@@ -116,13 +119,15 @@ export async function ensureSchema(env: Env): Promise<void> {
   // 回填完成后再尝试清理老列:它们带 NOT NULL + FOREIGN KEY,会阻止新结构 INSERT。
   // SQLite 3.35+ 支持 DROP COLUMN;D1 若不支持就忽略 —— createWebhookWithTargets()
   // 已能兼容老结构(写入真实存在的 mail_account_id),不影响功能。
-  for (const dropSql of [
-    'DROP COLUMN mail_account_id',
-    'DROP COLUMN scope',
-    'DROP COLUMN target_alias',
-  ]) {
-    try { await env.DB.prepare(`ALTER TABLE webhooks ${dropSql}`).run(); }
-    catch { /* 老 D1 不支持 DROP COLUMN 或列不存在,忽略 */ }
+  if (await hasLegacyWebhookAccountColumn(env)) {
+    for (const dropSql of [
+      'DROP COLUMN mail_account_id',
+      'DROP COLUMN scope',
+      'DROP COLUMN target_alias',
+    ]) {
+      try { await env.DB.prepare(`ALTER TABLE webhooks ${dropSql}`).run(); }
+      catch { /* 老 D1 不支持 DROP COLUMN 或列不存在,忽略 */ }
+    }
   }
 
   // mail_accounts 增加 IMAP(应用密码)绑定字段(旧库无此列,失败即说明已存在)
