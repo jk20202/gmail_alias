@@ -2077,11 +2077,26 @@ export interface OrderRow {
   checkout_url: string | null; checkout_session_id: string | null; checkout_expires_at: string | null;
 }
 
-export async function listOrdersOfUser(env: Env, userId: string): Promise<OrderRow[]> {
+export type OrderView = OrderRow & { pay_deadline: string | null; expired: boolean };
+
+// 把订单转成前端展示视图:补上真实支付截止时间。
+// 优先用结账会话的 checkout_expires_at;老订单没有该字段时按 created_at + 24h(Waffo 会话有效期)兜底,
+// 否则「待支付」订单永远看不到截止时间,看起来像从不过期。
+export function orderView(o: OrderRow): OrderView {
+  const dl = o.checkout_expires_at
+    || (o.created_at ? new Date(Date.parse(o.created_at) + 24 * 3600 * 1000).toISOString() : null);
+  return {
+    ...o,
+    pay_deadline: dl,
+    expired: o.status === 'created' && !!dl && Date.parse(dl) < Date.now(),
+  };
+}
+
+export async function listOrdersOfUser(env: Env, userId: string): Promise<OrderView[]> {
   const { results } = await env.DB.prepare(
     'SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 100'
   ).bind(userId).all<OrderRow>();
-  return results || [];
+  return (results || []).map(orderView);
 }
 
 // 按本地订单号查,强制带 user_id —— 防止用户 A 续付/查看用户 B 的订单
@@ -2131,11 +2146,11 @@ export async function listPendingOrders(env: Env): Promise<OrderRow[]> {
   return results || [];
 }
 
-export async function adminListOrders(env: Env): Promise<Array<OrderRow & { username: string }>> {
+export async function adminListOrders(env: Env): Promise<Array<OrderView & { username: string }>> {
   const { results } = await env.DB.prepare(
     `SELECT o.*, u.username FROM orders o JOIN users u ON u.id = o.user_id ORDER BY o.created_at DESC LIMIT 300`
   ).all<OrderRow & { username: string }>();
-  return results || [];
+  return (results || []).map(o => ({ ...orderView(o), username: o.username }));
 }
 
 // 按 Waffo 订单号找本地订单;找不到且给了 userId + period 时新建一条(回调先于本地落库的场景)

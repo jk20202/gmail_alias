@@ -54,8 +54,9 @@ async function loadWaffoAdmin() {
   const ev = document.getElementById('waffoEvents');
   if (ev) {
     const list = d.recent_events || [];
-    ev.innerHTML = list.length ? `<table class="table"><thead><tr><th>时间</th><th>事件</th><th>订单</th><th>用户</th><th>结果</th></tr></thead><tbody>${list.map(e => `
-      <tr><td class="mono">${fmtTime(e.created_at)}</td><td class="mono" style="font-size:12px">${esc(e.event_type)}</td><td class="mono" style="font-size:12px">${esc(e.order_id || '-')}</td><td class="mono">${esc(e.user_id || '-')}</td><td>${esc(e.result || '-')}</td></tr>`).join('')}</tbody></table>` : '<div class="mail-empty">还没有收到过回调</div>';
+    ev.innerHTML = list.length ? `<div class="table-wrap"><table class="table resizable-table" data-tid="waffoEvents"><thead><tr><th>时间</th><th>事件</th><th>订单</th><th>用户</th><th>结果</th></tr></thead><tbody>${list.map(e => `
+      <tr><td class="mono">${fmtTime(e.created_at)}</td><td class="mono" style="font-size:12px">${esc(e.event_type)}</td><td class="mono" style="font-size:12px">${esc(e.order_id || '-')}</td><td class="mono">${esc(e.user_id || '-')}</td><td>${esc(e.result || '-')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="mail-empty">还没有收到过回调</div>';
+    if (list.length && typeof initResizableTable === 'function') initResizableTable(ev.querySelector('table'));
   }
   const ob = document.getElementById('waffoOrders');
   if (ob && typeof renderAdminOrders === 'function') renderAdminOrders(d.orders || []);
@@ -99,10 +100,12 @@ function renderAdminOrders(list) {
   const box = document.getElementById('waffoOrders');
   if (!box) return;
   if (!list.length) { box.innerHTML = '<div class="mail-empty">还没有订单</div>'; return; }
-  box.innerHTML = `<table class="table"><thead><tr><th>订单号</th><th>用户</th><th>类型</th><th>金额</th><th>状态</th><th>创建</th><th>支付</th><th>有效期至</th><th>Waffo 订单</th></tr></thead><tbody>${list.map(o => {
-    const st = ADMIN_ORDER_STATUS[o.status] || [o.status || '-', 'badge-gray'];
-    return `<tr><td class="mono" style="font-size:12px">${esc(o.id)}</td><td>${esc(o.username || o.user_id || '-')}</td><td>${o.period === 'year' ? '年付' : '月付'}</td><td class="mono">${o.amount ? esc(o.amount) + ' ' + esc(o.currency || '') : '—'}</td><td><span class="badge ${st[1]}">${esc(st[0])}</span></td><td class="mono">${fmtTime(o.created_at)}</td><td class="mono">${o.paid_at ? fmtTime(o.paid_at) : '—'}</td><td class="mono">${o.expires_at ? fmtTime(o.expires_at) : '—'}</td><td class="mono" style="font-size:11px">${esc(o.waffo_order_id || '—')}</td></tr>`;
-  }).join('')}</tbody></table>`;
+  box.innerHTML = `<div class="table-wrap"><table class="table resizable-table" data-tid="adminOrders"><thead><tr><th>订单号</th><th>用户</th><th>类型</th><th>金额</th><th>状态</th><th>创建</th><th>支付</th><th>支付截止</th><th>Waffo 订单</th></tr></thead><tbody>${list.map(o => {
+    const isExpired = o.status === 'created' && o.expired === true;
+    const st = isExpired ? ['已过期', 'badge-gray'] : (ADMIN_ORDER_STATUS[o.status] || [o.status || '-', 'badge-gray']);
+    return `<tr><td class="mono" style="font-size:12px">${esc(o.id)}</td><td>${esc(o.username || o.user_id || '-')}</td><td>${o.period === 'year' ? '年付' : '月付'}</td><td class="mono">${o.amount ? esc(o.amount) + ' ' + esc(o.currency || '') : '—'}</td><td><span class="badge ${st[1]}">${esc(st[0])}</span></td><td class="mono">${fmtDate(o.created_at)}</td><td class="mono">${o.paid_at ? fmtDate(o.paid_at) : '—'}</td><td class="mono">${o.pay_deadline ? fmtDate(o.pay_deadline) : '—'}</td><td class="mono" style="font-size:11px">${esc(o.waffo_order_id || '—')}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+  if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
 }
 
 /* ============================================================

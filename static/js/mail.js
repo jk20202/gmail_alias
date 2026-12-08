@@ -91,49 +91,79 @@ async function loadAvailableAccounts() {
   } catch (err) { console.warn('available accounts', err); }
 }
 
+// 判断一个可用账号是不是「托管域名」的 catch-all 邮箱(别名形式 = {label}@{domain})
+function isHostedDomainAccount(a) {
+  const t = (a.alias_template || '').replace(/\s/g, '');
+  return t === '{label}@{domain}' || a.provider === 'domain';
+}
+// 账号展示名:托管域名显示为 @domain,普通邮箱显示完整地址
+function accountDisplayName(a) {
+  if (isHostedDomainAccount(a)) {
+    const dom = (a.email || '').split('@')[1] || a.email;
+    return '@' + dom + '（托管域名）';
+  }
+  return a.email;
+}
+// 随机别名标签
+function randomAliasLabel() {
+  const chars = 'abcdefghijkmnpqrstuvwxyz23456789'; // 去掉易混淆的 l/o/0/1
+  let s = '';
+  for (let i = 0; i < 8; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  return s;
+}
+
 function openCreateAliasModal() {
   const all = State.availableAccounts || [];
-  // v2: 只有开启了「支持别名」的邮箱才能生成别名 —— 该开关在添加邮箱时默认关闭,
-  // 关闭的邮箱只能被直接选中收信,不能派生别名地址。
+  // 只有开启了「支持别名」的邮箱/域名才能派生别名
   const accounts = all.filter(a => a.supports_alias);
   if (!all.length) {
-    return showModal('创建别名', '<p>暂无可用的主邮箱，请先到「我的账户」添加邮箱。</p>',
+    return showModal('创建别名', '<p>暂无可用的邮箱或托管域名，请先到「托管邮箱」页添加邮箱或托管域名。</p>',
       '<button class="btn btn-secondary" onclick="closeModal()">关闭</button>');
   }
   if (!accounts.length) {
     return showModal('创建别名',
-      '<p>当前没有任何邮箱开启「支持别名」。</p>' +
-      '<p>请到「我的账户」编辑对应邮箱，打开 <b>支持别名</b> 开关后再来创建别名。</p>',
+      '<p>当前没有任何邮箱 / 域名开启「支持别名」。</p>' +
+      '<p>请到「托管邮箱」编辑对应邮箱，打开 <b>支持别名</b> 开关后再来创建别名。</p>',
       '<button class="btn btn-secondary" onclick="closeModal()">关闭</button>');
   }
+  // 分两组:托管域名优先(可直接用任意前缀),其次普通邮箱
+  const domains = accounts.filter(isHostedDomainAccount);
+  const mails = accounts.filter(a => !isHostedDomainAccount(a));
+  const opt = (a) => `<option value="${esc(a.id)}">${esc(accountDisplayName(a))}</option>`;
+  const options =
+    (domains.length ? `<optgroup label="托管域名（任意前缀 @ 域名）">${domains.map(opt).join('')}</optgroup>` : '') +
+    (mails.length ? `<optgroup label="托管邮箱">${mails.map(opt).join('')}</optgroup>` : '');
   const max = aliasQuotaMax();
   const listAtQuota = MailState.aliases.length >= max;
   const planName = State.planLabel ? `<span class="badge badge-primary" style="margin-left:6px">${esc(State.planLabel)}</span>` : '';
   const body = `
     <div class="form-group">
-      <label class="form-label">主邮箱（仅显示已开启「支持别名」的邮箱）</label>
-      <select id="modalAliasAccount" class="form-control" style="height:40px">
-        ${accounts.map(a => `<option value="${esc(a.id)}">${esc(a.email)}</option>`).join('')}
-      </select>
+      <label class="form-label">邮箱 / 域名</label>
+      <select id="modalAliasAccount" class="form-control" style="height:40px" onchange="updateAliasHint()">${options}</select>
     </div>
     <div class="form-group">
-      <label class="form-label">别名标签</label>
+      <label class="form-label">别名前缀 / 标签</label>
       <div style="display:flex; gap:8px">
         <input type="text" id="modalAliasLabel" class="form-control" placeholder="如 newsletter" style="height:40px">
-        <button class="dice-btn" title="随机生成" onclick="genRandomLabelForModal()" aria-label="随机生成别名标签">
+        <button class="dice-btn" title="随机生成前缀" onclick="genRandomLabelForModal()" aria-label="随机生成别名标签">
           <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
             <path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zM8 17a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm0-7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm4 3.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zM16 17a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm0-7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/>
           </svg>
         </button>
       </div>
+      <div id="aliasPreview" class="form-hint" style="margin-top:6px"></div>
     </div>
     ${listAtQuota
       ? '<p class="text-danger">已到达当前套餐的别名上限，创建前请先停用或删除一个别名。</p>'
       : `<p class="form-hint">每个别名有效期 ${esc(aliasTtlLabel())}，到期自动停止收件${State.aliasRenewable ? '（可续期，也可在历史列表中恢复）' : '（当前套餐不支持续期，可在历史列表中恢复）'}。${planName}</p>`}
   `;
-  showModal('创建别名', body,
+  showModal('创建别名 / 临时邮箱', body,
     `<button class="btn btn-secondary" onclick="closeModal()">取消</button>
+     <button class="btn btn-secondary" id="modalRandomAllBtn" ${listAtQuota ? 'disabled' : ''}>🎲 一键随机</button>
      <button class="btn" id="modalCreateAliasBtn" ${listAtQuota ? 'disabled' : ''}>创建</button>`);
+  updateAliasHint();
+  const input = document.getElementById('modalAliasLabel');
+  if (input) input.addEventListener('input', updateAliasHint);
   const createBtn = document.getElementById('modalCreateAliasBtn');
   if (createBtn) {
     createBtn.onclick = () => {
@@ -142,15 +172,56 @@ function openCreateAliasModal() {
       doCreateAlias(accountId, label);
     };
   }
+  const randBtn = document.getElementById('modalRandomAllBtn');
+  if (randBtn) randBtn.onclick = createRandomAlias;
+}
+
+// 预览完整地址:托管域名 = 前缀@域名;普通邮箱按各自别名模板
+function updateAliasHint() {
+  const sel = document.getElementById('modalAliasAccount');
+  const hint = document.getElementById('aliasPreview');
+  const input = document.getElementById('modalAliasLabel');
+  if (!sel || !hint) return;
+  const a = (State.availableAccounts || []).find(x => x.id === sel.value);
+  const label = (input && input.value.trim()) || '前缀';
+  if (!a) { hint.textContent = ''; return; }
+  if (isHostedDomainAccount(a)) {
+    const dom = (a.email || '').split('@')[1] || a.email;
+    hint.textContent = '将创建：' + label + '@' + dom;
+  } else {
+    hint.textContent = '将基于邮箱 ' + a.email + ' 生成别名（前缀：' + label + '）';
+  }
 }
 
 // 随机别名标签:纯前端生成,不发网络请求(点骰子零延迟)
 function genRandomLabelForModal() {
-  const chars = 'abcdefghijkmnpqrstuvwxyz23456789'; // 去掉易混淆的 l/o/0/1
-  let s = '';
-  for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
   const el = document.getElementById('modalAliasLabel');
-  if (el) el.value = s;
+  if (el) { el.value = randomAliasLabel(); updateAliasHint(); }
+}
+
+// 一键全随机:随机前缀 + 随机选一个来源(优先托管域名,这样得到干净的 随机@域名 临时邮箱),直接创建
+async function createRandomAlias() {
+  const all = (State.availableAccounts || []).filter(a => a.supports_alias);
+  if (!all.length) { toast('暂无可用的邮箱 / 域名', 'warning'); return; }
+  const domains = all.filter(isHostedDomainAccount);
+  const pool = domains.length ? domains : all; // 优先托管域名
+  const acct = pool[Math.floor(Math.random() * pool.length)];
+  const label = randomAliasLabel();
+  // 同步弹窗状态,让用户看到结果
+  const sel = document.getElementById('modalAliasAccount');
+  const inp = document.getElementById('modalAliasLabel');
+  if (sel) sel.value = acct.id;
+  if (inp) inp.value = label;
+  updateAliasHint();
+  const btn = document.getElementById('modalRandomAllBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '创建中…'; }
+  try {
+    await doCreateAlias(acct.id, label);
+  } finally {
+    // doCreateAlias 成功会 closeModal;这里仅在失败(弹窗还在)时恢复按钮
+    const b = document.getElementById('modalRandomAllBtn');
+    if (b) { b.disabled = false; b.textContent = '🎲 一键随机'; }
+  }
 }
 
 async function doCreateAlias(mailAccountId, label) {

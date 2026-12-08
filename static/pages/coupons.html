@@ -8,7 +8,16 @@
       <button class="btn btn-primary" onclick="openCouponModal()">+ 新建优惠券</button>
     </div>
     <div class="card-body">
-      <p class="form-hint" style="margin-bottom:12px">券码在「订阅与账单」页输入即可抵扣；停用后不可恢复，请谨慎操作。</p>
+      <p class="form-hint" style="margin-bottom:12px">券码在「订阅与账单」页输入即可抵扣；停用后不可恢复，请谨慎操作。点击券码旁的复制图标或双击券码即可复制。</p>
+      <div class="hosting-filters" style="margin-bottom:12px">
+        <input type="text" id="couponKeyword" class="form-control" placeholder="搜索券码 / 名称 / 优惠" oninput="onCouponSearch(this.value)" style="max-width:280px">
+        <select id="couponStatusFilter" class="form-control" style="width:auto;min-width:140px" onchange="onCouponStatusFilter(this.value)">
+          <option value="">全部状态</option>
+          <option value="active">生效中</option>
+          <option value="unredeemable">不可兑换</option>
+          <option value="disabled">已停用</option>
+        </select>
+      </div>
       <div id="couponList"><div class="loading"><span class="spinner"></span> 加载中...</div></div>
     </div>
   </div>

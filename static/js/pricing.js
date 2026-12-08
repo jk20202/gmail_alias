@@ -269,23 +269,26 @@ function renderOrders(list) {
   const box = document.getElementById('billingOrders');
   if (!box) return;
   if (!list.length) { box.innerHTML = '<div class="mail-empty">还没有订单</div>'; return; }
-  box.innerHTML = `<table class="table">
-    <thead><tr><th>订单号</th><th>类型</th><th>金额</th><th>状态</th><th>创建时间</th><th>支付时间</th><th>有效期至</th><th>操作</th></tr></thead>
+  box.innerHTML = `<div class="table-wrap"><table class="table resizable-table">
+    <thead><tr><th>订单号</th><th>类型</th><th>金额</th><th>状态</th><th>创建日期</th><th>支付日期</th><th>支付截止</th><th>操作</th></tr></thead>
     <tbody>${list.map(o => {
-      const st = ORDER_STATUS[o.status] || [o.status || '-', 'badge-gray'];
+      // 待支付但会话已过期 → 显示「已过期」,但仍保留「继续支付」(重新生成链接)
+      const isExpired = o.status === 'created' && o.expired === true;
+      const st = isExpired ? ['已过期', 'badge-gray'] : (ORDER_STATUS[o.status] || [o.status || '-', 'badge-gray']);
       const canPay = o.status === 'created';
       return `<tr>
         <td class="mono" style="font-size:12px">${esc(o.id)}</td>
         <td>${o.period === 'year' ? '年付' : '月付'}</td>
         <td class="mono">${o.amount ? fmtMoney(o.amount, '') + ' ' + esc(o.currency || '') : '—'}</td>
         <td><span class="badge ${st[1]}">${esc(st[0])}</span></td>
-        <td class="mono">${fmtTime(o.created_at)}</td>
-        <td class="mono">${o.paid_at ? fmtTime(o.paid_at) : '—'}</td>
-        <td class="mono">${o.expires_at ? fmtTime(o.expires_at) : '—'}</td>
+        <td class="mono">${fmtDate(o.created_at)}</td>
+        <td class="mono">${o.paid_at ? fmtDate(o.paid_at) : '—'}</td>
+        <td class="mono">${o.pay_deadline ? fmtDate(o.pay_deadline) : '—'}</td>
         <td>${canPay ? `<button class="btn btn-sm btn-primary" id="repay-${esc(o.id)}" onclick="repayOrder('${esc(o.id)}')">继续支付</button>` : '—'}</td>
       </tr>`;
     }).join('')}</tbody>
-  </table>`;
+  </table></div>`;
+  if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
 }
 
 // 待支付订单续付:重新生成结账链接(旧链接 24h 过期),成功后跳转

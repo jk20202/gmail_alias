@@ -172,13 +172,90 @@ function toast(msg, type = 'info', duration = 2600) {
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 300); }, duration);
 }
 
+/* ===== 通用:可拖拽列宽表格 =====
+ * 用法:渲染 <table class="table resizable-table"> 后调用 initResizableTable(tableEl)。
+ * 列宽存 localStorage(键按 table 的 data-tid 或所在容器 id),下次进入保留用户调整。
+ * 拖拽手柄放在每个 th 右缘;双击手柄恢复默认等宽。
+ */
+function initResizableTable(table) {
+  if (!table || table.dataset.resizableReady === '1') return;
+  const thead = table.querySelector('thead tr');
+  if (!thead) return;
+  const ths = Array.from(thead.children);
+  const n = ths.length;
+  // 持久化键:优先 data-tid,否则用所在容器 id + 列数,避免不同表互相覆盖
+  const box = table.closest('[id]');
+  const key = 'colw:' + (table.dataset.tid || (box ? box.id : '') || 'tbl') + ':' + n;
+
+  // 已有 colgroup 则复用,否则按 th 的 content 估算初始宽度(至少 80px)
+  let colgroup = table.querySelector('colgroup');
+  if (!colgroup) {
+    colgroup = document.createElement('colgroup');
+    ths.forEach((th) => {
+      const col = document.createElement('col');
+      const txt = (th.textContent || '').trim();
+      col.style.width = Math.max(80, Math.min(240, 46 + txt.length * 14)) + 'px';
+      colgroup.appendChild(col);
+    });
+    table.insertBefore(colgroup, table.firstChild);
+  }
+  let cols = Array.from(colgroup.children);
+  // 恢复已保存的列宽
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || 'null');
+    if (Array.isArray(saved) && saved.length === n) {
+      saved.forEach((w, i) => { if (cols[i] && Number(w) > 0) cols[i].style.width = Number(w) + 'px'; });
+    }
+  } catch { /* ignore */ }
+
+  // 注入拖拽手柄(每个 th 一个)
+  ths.forEach((th, i) => {
+    if (th.querySelector('.col-resizer')) return;
+    const h = document.createElement('span');
+    h.className = 'col-resizer';
+    h.title = '拖拽调整列宽 · 双击重置';
+    th.appendChild(h);
+    h.addEventListener('mousedown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const startX = e.clientX;
+      const startW = cols[i].getBoundingClientRect().width || parseFloat(cols[i].style.width) || 100;
+      th.classList.add('col-resizing');
+      document.body.classList.add('col-resize-active');
+      const onMove = (ev) => {
+        const w = Math.max(44, startW + (ev.clientX - startX));
+        cols[i].style.width = w + 'px';
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        th.classList.remove('col-resizing');
+        document.body.classList.remove('col-resize-active');
+        try {
+          localStorage.setItem(key, JSON.stringify(cols.map(c => Math.round(c.getBoundingClientRect().width))));
+        } catch { /* ignore */ }
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    });
+    h.addEventListener('dblclick', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      cols.forEach((c, j) => {
+        const txt = (ths[j].textContent || '').replace('拖拽调整列宽 · 双击重置', '').trim();
+        c.style.width = Math.max(80, Math.min(240, 46 + txt.length * 14)) + 'px';
+      });
+      try { localStorage.removeItem(key); } catch { /* ignore */ }
+    });
+  });
+  table.dataset.resizableReady = '1';
+}
+
 // 转义 HTML,防 XSS
 function esc(s) {
   if (s === null || s === undefined) return '';
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// 格式化时间(显示用)
+// 格式化时间(显示用) — 带时分秒,用于操作日志等需要精确到秒的场景
 function fmtTime(iso) {
   if (!iso) return '-';
   try {
@@ -190,6 +267,20 @@ function fmtTime(iso) {
       hour: '2-digit', minute: '2-digit'
     }).format(d).replace(/\//g, '-');
   } catch { return iso; }
+}
+
+// 只显示年月日 — 表格里绝大多数时间列用这个,避免长长的一串时间撑宽列、导致换行。
+// 需要精确到时分秒的只有「操作日志」,那里继续用 fmtTime。
+function fmtDate(iso) {
+  if (!iso) return '-';
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric', month: '2-digit', day: '2-digit'
+    }).format(d).replace(/\//g, '-');
+  } catch { return String(iso); }
 }
 
 // 剩余时间的人类可读描述

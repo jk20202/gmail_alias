@@ -130,11 +130,44 @@ select.form-control { cursor: pointer; }
 .readonly-box { padding: 8px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); font-family: var(--mono); font-size: 13px; color: var(--text); background: var(--bg-hover); }
 .row-note { font-size: 12px; color: var(--text-light); margin-top: 2px; }
 
+/* ===== 表格:统一「单行不换行 + 超宽横向滚动 + 可拖拽列宽」 =====
+ * 默认 min-width 保证列不被挤到换行;单元格统一 nowrap + 省略,
+ * 需要看全文的字段用 title 属性悬停查看(日志页例外,保留完整详情)。
+ */
 .table { width: 100%; border-collapse: collapse; }
-.table th, .table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; vertical-align: middle; }
-.table th { font-weight: 600; color: var(--text-light); background: #fafbfd; white-space: nowrap; }
+.table th, .table td {
+  padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--border);
+  font-size: 13px; vertical-align: middle;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px;
+}
+.table th { font-weight: 600; color: var(--text-light); background: #fafbfd; position: relative; }
 .table tr:hover td { background: #fafbfd; }
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; width: 100%; }
+/* 可拖拽列宽:fixed 布局 + colgroup 控制每列宽度,表头右侧放拖拽手柄 */
+.resizable-table { table-layout: fixed; min-width: 100%; }
+.resizable-table th .col-resizer {
+  position: absolute; right: -3px; top: 0; height: 100%; width: 8px;
+  cursor: col-resize; user-select: none; z-index: 2;
+}
+.resizable-table th .col-resizer::after {
+  content: ''; position: absolute; right: 3px; top: 20%; height: 60%; width: 2px;
+  border-radius: 2px; background: transparent; transition: background .15s;
+}
+.resizable-table th .col-resizer:hover::after,
+.resizable-table th.col-resizing .col-resizer::after { background: var(--primary); }
+.resizable-table col { min-width: 44px; }
+/* 拖拽时禁止选中文本,光标全局锁定 */
+body.col-resize-active { cursor: col-resize !important; user-select: none !important; }
+/* 券码:可双击复制,带虚线下划线提示可交互 */
+.coupon-code { cursor: pointer; border-bottom: 1px dashed var(--border-strong); padding-bottom: 1px; }
+.coupon-code:hover { color: var(--primary); border-bottom-color: var(--primary); }
+.copy-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; margin-left: 6px; padding: 0;
+  border: none; border-radius: 5px; background: transparent; color: var(--text-light);
+  cursor: pointer; vertical-align: middle;
+}
+.copy-icon-btn:hover { background: var(--primary-light); color: var(--primary); }
 
 .mono { font-family: var(--mono); }
 .hidden { display: none !important; }

@@ -51,23 +51,22 @@ function renderHosting() {
     box.innerHTML = `<div class="mail-empty">${hostingRows.length ? '没有符合条件的托管目标' : '暂无托管邮箱或托管域名'}</div>`;
     return;
   }
-  box.innerHTML = `<table class="table"><thead><tr>
+  box.innerHTML = `<div class="table-wrap"><table class="table resizable-table" data-tid="hosting"><thead><tr>
     <th>托管目标</th><th>方式</th><th>用户</th><th>状态</th><th>访问策略</th>
-    <th>添加时间</th><th>验证时间</th><th>上次检查</th><th>操作</th>
+    <th>添加日期</th><th>验证日期</th><th>上次检查</th><th>操作</th>
   </tr></thead><tbody>${rows.map(r => `
     <tr>
-      <td>
-        <div class="mono" style="font-size:12px">${esc(r.target)}</div>
-        ${r.error ? `<div class="text-danger" style="font-size:11px" title="${esc(r.error)}">${esc(r.error.slice(0, 60))}</div>` : ''}
+      <td class="mono" title="${esc(r.target)}"><span style="font-size:12px">${esc(r.target)}</span>
+        ${r.error ? `<div class="text-danger" style="font-size:11px" title="${esc(r.error)}">${esc(r.error.slice(0, 40))}</div>` : ''}
         ${r.note && r.kind === 'mail_account' ? `<div class="text-light" style="font-size:11px">${esc(r.note)}</div>` : ''}
       </td>
       <td><span class="badge badge-gray">${esc(r.method)}</span><div class="text-light" style="font-size:11px">${HOSTING_KIND_LABEL[r.kind] || ''}</div></td>
-      <td>${esc(r.username || r.user_id || '-')}</td>
+      <td title="${esc(r.username || r.user_id || '')}">${esc(r.username || r.user_id || '-')}</td>
       <td>${hostingBadge(r.status)}</td>
       <td><span class="badge badge-secondary">${esc(accessLabel(r.access))}</span></td>
-      <td class="mono" style="font-size:11px">${fmtTime(r.created_at)}</td>
-      <td class="mono" style="font-size:11px">${r.verified_at ? fmtTime(r.verified_at) : '—'}</td>
-      <td class="mono" style="font-size:11px">${r.last_checked_at ? fmtTime(r.last_checked_at) : '未检查'}</td>
+      <td class="mono">${fmtDate(r.created_at)}</td>
+      <td class="mono">${r.verified_at ? fmtDate(r.verified_at) : '—'}</td>
+      <td class="mono">${r.last_checked_at ? fmtDate(r.last_checked_at) : '未检查'}</td>
       <td><div class="actions">
         <button class="btn btn-sm" onclick="editHosting('${esc(r.id)}','${esc(r.kind)}')">编辑</button>
         <button class="btn btn-secondary btn-sm" onclick="verifyHosting('${esc(r.id)}','${esc(r.kind)}')">验证</button>
@@ -76,7 +75,8 @@ function renderHosting() {
           : `<button class="btn btn-sm" onclick="setHostingStatus('${esc(r.id)}','${esc(r.kind)}','active')">启用</button>`}
         <button class="btn btn-danger btn-sm" onclick="deleteHosting('${esc(r.id)}','${esc(r.kind)}','${esc(r.target)}')">删除</button>
       </div></td>
-    </tr>`).join('')}</tbody></table>`;
+    </tr>`).join('')}</tbody></table></div>`;
+  if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
 }
 
 function findHosting(id, kind) {

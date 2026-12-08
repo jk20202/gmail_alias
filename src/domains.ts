@@ -141,6 +141,34 @@ export async function adminSetDomainStatus(env: Env, id: string, status: 'active
   return true;
 }
 
+// 自愈: 修复「domains 有记录但对应的 catch-all 邮箱行丢失」的数据不一致。
+// 现象: 托管域名能收信(resolveOwner 的域名兜底走 domains 表),但它出现在不了可用邮箱列表、
+// 也无法派生别名 —— 因为列表/鉴权都从 mail_accounts 取,而那一行可能因旧版本清理脚本被删。
+// 启动时补建缺失的 catch-all 邮箱(id 用 domain.mail_account_id,与既有别名/归属保持连续)。
+export async function repairMissingCatchAll(env: Env): Promise<number> {
+  const { results } = await env.DB.prepare('SELECT * FROM domains').all<db.DomainRow>();
+  let fixed = 0;
+  for (const d of results || []) {
+    const existing = await env.DB.prepare('SELECT id FROM mail_accounts WHERE id = ?')
+      .bind(d.mail_account_id).first<{ id: string }>();
+    if (existing) continue;
+    // 归属用户若已被删除,跳过(否则触发外键约束导致启动失败)——这种域名本来也不该再收信
+    const owner = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(d.user_id).first<{ id: string }>();
+    if (!owner) continue;
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO mail_accounts
+         (id, user_id, provider, email, forward_address, supports_alias, alias_template,
+          notes, is_public, access, status, created_at)
+       VALUES(?,?, 'domain', ?, NULL, 1, '{label}@{domain}', '整域收件(catch-all)', ?, ?, 'active', ?)`
+    ).bind(
+      d.mail_account_id, d.user_id, 'postmaster@' + d.domain,
+      d.access === 'public' ? 1 : 0, d.access || 'private', d.created_at || new Date().toISOString(),
+    ).run();
+    fixed++;
+  }
+  return fixed;
+}
+
 export function domainView(row: db.DomainRow & { username?: string }, mxExpected: string) {
   return {
     id: row.id,

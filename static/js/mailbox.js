@@ -101,7 +101,7 @@ async function loadDomains(skipAutoCheck) {
       : '';
     return;
   }
-  box.innerHTML = `<div class="table-wrap"><table class="table">
+  box.innerHTML = `<div class="table-wrap"><table class="table resizable-table" data-tid="myDomains">
     <thead><tr><th>域名</th><th>状态</th><th>别名形式</th><th>访问策略</th><th>上次检查</th><th>操作</th></tr></thead>
     <tbody>${list.map(d => `
       <tr data-domain-id="${esc(d.id)}">
@@ -109,13 +109,14 @@ async function loadDomains(skipAutoCheck) {
         <td id="dom-status-${esc(d.id)}">${domainStatusBadge(d.status)}</td>
         <td class="mono" style="color:var(--text-light)">{label}@${esc(d.domain)}</td>
         <td>${accessSelectHTML('dom-access-' + esc(d.id), d.access, `onchange="setDomainAccess('${esc(d.id)}', this.value)"`)}</td>
-        <td class="mono" style="color:var(--text-light)">${d.last_checked_at ? fmtTime(d.last_checked_at) : '未检查'}</td>
+        <td class="mono" style="color:var(--text-light)">${d.last_checked_at ? fmtDate(d.last_checked_at) : '未检查'}</td>
         <td>
           <button class="btn btn-secondary btn-xs" id="dom-check-${esc(d.id)}" onclick="checkDomain('${esc(d.id)}')">检查 MX</button>
           ${d.status !== 'disabled' ? `<button class="btn btn-danger btn-xs" onclick="deleteDomain('${esc(d.id)}','${esc(d.domain)}')">删除</button>` : ''}
         </td>
       </tr>`).join('')}</tbody>
   </table></div>`;
+  if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
   // 待验证的域名在进入页面时自动检查一次(只跑一轮,避免 checkDomain → loadDomains 的递归)
   if (!skipAutoCheck) {
     list.filter(d => d.status === 'pending').forEach(d => checkDomain(d.id, true));

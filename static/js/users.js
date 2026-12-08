@@ -12,8 +12,8 @@ async function loadUsers() {
   try {
     const list = await api('/api/admin/users');
     State.adminUsers = list || [];
-    box.innerHTML = `<table class="table">
-      <thead><tr><th>用户名</th><th>角色</th><th>套餐</th><th>状态（开关）</th><th>API Key</th><th>邮箱数</th><th>创建时间</th><th>操作</th></tr></thead>
+    box.innerHTML = `<div class="table-wrap"><table class="table resizable-table" data-tid="users">
+      <thead><tr><th>用户名</th><th>角色</th><th>套餐</th><th>状态（开关）</th><th>API Key</th><th>邮箱数</th><th>创建日期</th><th>操作</th></tr></thead>
       <tbody>${list.map(u => `
         <tr>
           <td><strong class="cell-ellipsis" title="${esc(u.username)}">${esc(u.username)}</strong></td>
@@ -28,7 +28,7 @@ async function loadUsers() {
           </td>
           <td><span class="cell-ellipsis mono" style="font-size:12px" title="${esc(u.api_key)}">${esc(u.api_key)}</span></td>
           <td>${u.mail_accounts ? u.mail_accounts.length : 0}</td>
-          <td>${fmtTime(u.created_at)}</td>
+          <td>${fmtDate(u.created_at)}</td>
           <td>
             <div class="actions">
               <button class="btn btn-sm" onclick="showEditUserModal('${esc(u.id)}')">编辑</button>
@@ -37,7 +37,8 @@ async function loadUsers() {
             </div>
           </td>
         </tr>`).join('')}</tbody>
-    </table>`;
+    </table></div>`;
+    if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
   } catch (err) {
     box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`;
   }
@@ -52,8 +53,8 @@ async function loadAllAccounts() {
       box.innerHTML = '<div class="mail-empty">暂无任何用户绑定的邮箱</div>';
       return;
     }
-    box.innerHTML = `<table class="table">
-      <thead><tr><th>邮箱</th><th>类型</th><th>归属用户</th><th>访问策略</th><th>创建时间</th><th>操作</th></tr></thead>
+    box.innerHTML = `<div class="table-wrap"><table class="table resizable-table" data-tid="usersAccounts">
+      <thead><tr><th>邮箱</th><th>类型</th><th>归属用户</th><th>访问策略</th><th>创建日期</th><th>操作</th></tr></thead>
       <tbody>${list.map(a => {
         const access = a.access || (a.is_public ? 'public' : 'private');
         return `
@@ -66,10 +67,11 @@ async function loadAllAccounts() {
               ${[['private','仅自己'],['public','公开免费'],['subscriber','仅订阅用户']].map(([v, l]) => `<option value="${v}" ${v === access ? 'selected' : ''}>${l}</option>`).join('')}
             </select>
           </td>
-          <td>${fmtTime(a.created_at)}</td>
+          <td>${fmtDate(a.created_at)}</td>
           <td><button class="btn btn-danger btn-sm" onclick="adminDeleteAccount('${esc(a.id)}','${esc(a.email)}')">删除</button></td>
         </tr>`; }).join('')}</tbody>
-    </table>`;
+    </table></div>`;
+    if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
   } catch (err) {
     box.innerHTML = `<div class="mail-empty">${esc(err.message)}</div>`;
   }

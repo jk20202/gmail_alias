@@ -17,7 +17,7 @@ import { startHttp } from './http';
 import { setDnsResolver, setSelfAddresses } from '../src/safeurl';
 import { lookup, Resolver } from 'node:dns/promises';
 import { startSmtp } from './smtp';
-import { setMxResolver } from '../src/domains';
+import { setMxResolver, repairMissingCatchAll } from '../src/domains';
 import { setImapTester } from '../src/routes';
 import { testImapConnection, syncImapAccounts } from './imap';
 import { setVerifyImapTester, verifyHostingTargets } from '../src/verify';
@@ -51,6 +51,12 @@ async function main(): Promise<void> {
 
   await initDB(env);
   await ensureSchema(env);
+
+  // 数据自愈: 托管域名的 catch-all 邮箱行若缺失则补建(否则该域名无法出现在可用列表/无法派生别名)
+  try {
+    const fixed = await repairMissingCatchAll(env);
+    if (fixed) console.log(`[repair] 补建了 ${fixed} 个托管域名的 catch-all 邮箱记录`);
+  } catch (e) { console.error('[repair] catch-all 自愈失败:', (e as Error).message); }
 
   // 运营配置: 首次启动且管理员还没配置收信参数时,用 .env 的值做种子,
   // 之后一切以后台为准(.env 里的旧值不再生效)。

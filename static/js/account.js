@@ -186,7 +186,7 @@ function renderMyAccounts(list, box) {
     return;
   }
   const fwdDisplay = unifiedForward || '(加载中...)';
-  box.innerHTML = `<div class="table-wrap"><table class="table">
+  box.innerHTML = `<div class="table-wrap"><table class="table resizable-table" data-tid="myAccounts">
     <thead><tr>
       <th>邮箱</th>
       <th title="是否允许为该邮箱生成别名地址（绑定时可开启，默认关闭）">别名支持</th>
@@ -211,6 +211,7 @@ function renderMyAccounts(list, box) {
         </td>
       </tr>`).join('')}</tbody>
   </table></div>`;
+  if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
   list.forEach(a => probeAuthStatus(a.id));
 }
 
@@ -707,16 +708,17 @@ async function openForwardDiagnose() {
       box.innerHTML = '<div class="mail-empty">暂无记录。若你的邮箱「收信状态」也是 0，说明邮件还没到达 Worker——请检查原邮箱的转发是否已确认生效、以及 Cloudflare 的路由规则是否指向了本 Worker。</div>';
       return;
     }
-    box.innerHTML = `<div class="table-wrap"><table class="table">
-      <thead><tr><th>投递到</th><th>发件人</th><th>主题</th><th>时间</th></tr></thead>
+    box.innerHTML = `<div class="table-wrap"><table class="table resizable-table" data-tid="diagUnmatched">
+      <thead><tr><th>投递到</th><th>发件人</th><th>主题</th><th>日期</th></tr></thead>
       <tbody>${list.map(r => `
         <tr>
-          <td class="mono">${esc(r.envelope_to || '-')}</td>
-          <td class="mono">${esc(r.from_address || '-')}</td>
-          <td>${esc(r.subject || '(无主题)')}</td>
-          <td>${esc(r.created_at || '-')}</td>
+          <td class="mono" title="${esc(r.envelope_to || '')}">${esc(r.envelope_to || '-')}</td>
+          <td class="mono" title="${esc(r.from_address || '')}">${esc(r.from_address || '-')}</td>
+          <td title="${esc(r.subject || '')}">${esc(r.subject || '(无主题)')}</td>
+          <td class="mono">${r.created_at ? fmtDate(r.created_at) : '-'}</td>
         </tr>`).join('')}</tbody>
     </table></div>`;
+    if (typeof initResizableTable === 'function') initResizableTable(box.querySelector('table'));
   } catch (e) {
     box.innerHTML = `<div class="mail-empty">加载失败：${esc(e.message)}（仅管理员可查看）</div>`;
   }

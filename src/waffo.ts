@@ -679,8 +679,13 @@ export async function syncPendingOrders(env: Env): Promise<{ checked: number; pa
       ['active', 'paid', 'trialing', 'succeeded'].includes(String(po.status || '').toLowerCase()));
     const claimed = new Set<string>(); // 已配对到本地订单的平台订单号,避免一个平台订单授权多笔
     for (const order of orders) {
-      // 会话已过期且平台上没有对应订单 —— 标记 expired(仍可续付重新生成链接)
-      const sessionExpired = !!order.checkout_expires_at && Date.parse(order.checkout_expires_at) < now;
+      // 会话已过期且平台上没有对应订单 —— 标记 expired(仍可续付重新生成链接)。
+      // 兜底:老订单没有 checkout_expires_at,按创建时间 + 24h(Waffo 会话有效期)判断,
+      // 否则这批订单会永远停在 created,前端看起来「从不过期」。
+      const deadline = order.checkout_expires_at
+        ? Date.parse(order.checkout_expires_at)
+        : (Date.parse(order.created_at) || 0) + 24 * 3600 * 1000;
+      const sessionExpired = !!deadline && deadline < now;
       const localTs = Date.parse(order.created_at) || 0;
       // 时间就近配对:选创建时间离本地订单最近、且尚未被认领的平台订单
       const platformPaid = paidPlatform
