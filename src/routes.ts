@@ -933,15 +933,30 @@ export async function accountRandomLabel(ctx: Ctx): Promise<Response> {
 }
 
 // ============ 邮件查询 (API Key) ============
-function resolveAccountByTo(user: SafeUser, toEmail: string): SafeUser['mail_accounts'][0] | null {
-  // to 邮箱反查主邮箱 (含公开邮箱)
-  // 这里只查自己绑定的;公开邮箱需走 list_available
-  // 简化: 直接用 user.mail_accounts 中的 email 做 prefix 匹配
-  const [local, domain] = toEmail.split('@');
-  if (!domain) return null;
+// to 地址反查归属邮箱 + 别名。
+// 关键:不能只做 `local.split('+')[0]@domain` 的主邮箱匹配 —— 托管域名的别名
+// (如 news@yourdomain.com)不带加号,主邮箱是 postmaster@yourdomain.com,靠字符串匹配
+// 永远命中不了,API 用户就查不到自己别名的邮件。
+// 优先按「当前用户自己的别名」精确反查(天然限定归属,防越权),再回退主邮箱匹配。
+async function resolveAccountByTo(
+  env: Env, user: SafeUser, toEmail: string,
+): Promise<{ account: SafeUser['mail_accounts'][0] | null; aliasId: string | null }> {
+  const to = String(toEmail || '').trim().toLowerCase();
+  if (!to.includes('@')) return { account: null, aliasId: null };
+  // 1) 当前用户自己的别名(含域名别名 / 加号别名)精确匹配
+  const alias = await env.DB.prepare(
+    "SELECT id, mail_account_id FROM user_aliases WHERE user_id = ? AND lower(full) = ? AND status <> 'archived'"
+  ).bind(user.id, to).first<{ id: string; mail_account_id: string }>();
+  if (alias) {
+    const acct = user.mail_accounts.find(a => a.id === alias.mail_account_id);
+    if (acct) return { account: acct, aliasId: alias.id };
+  }
+  // 2) 回退:主邮箱 / 加号别名形式的 prefix 匹配
+  const [local, domain] = to.split('@');
+  if (!domain) return { account: null, aliasId: null };
   const mainPrefix = local.split('+')[0];
   const mainEmail = `${mainPrefix}@${domain}`;
-  return user.mail_accounts.find(a => a.email === mainEmail) || null;
+  return { account: user.mail_accounts.find(a => a.email === mainEmail) || null, aliasId: null };
 }
 
 export async function apiFetchEmails(ctx: Ctx): Promise<Response> {
@@ -951,16 +966,16 @@ export async function apiFetchEmails(ctx: Ctx): Promise<Response> {
 
   // 反查可用的邮箱账号(自己的 + 公开免费的)
   const available = await db.listAvailableAccounts(ctx.env, user.id);
-  const account = resolveAccountByTo({ ...user, mail_accounts: available } as SafeUser, params.to);
+  const { account, aliasId } = await resolveAccountByTo(ctx.env, { ...user, mail_accounts: available } as SafeUser, params.to);
   if (!account) return fail(`未找到 ${params.to} 对应的邮箱或无权使用`);
 
   // v3 权限收口: 别人的邮箱(公开共享)只能按「自己的别名」查,不能拿主邮箱地址整箱拉取。
   if (!(account as unknown as { is_own?: boolean }).is_own) {
-    const aliasRow = await ctx.env.DB.prepare(
-      "SELECT id FROM user_aliases WHERE user_id = ? AND lower(full) = ? AND status <> 'archived'"
-    ).bind(user.id, String(params.to).trim().toLowerCase()).first<{ id: string }>();
-    if (!aliasRow) return fail(`未找到 ${params.to} 对应的邮箱或无权使用`);
-    params.alias_id = aliasRow.id;
+    if (!aliasId) return fail(`未找到 ${params.to} 对应的邮箱或无权使用`);
+    params.alias_id = aliasId;
+  } else if (aliasId) {
+    // 自己的邮箱但 to 是自己的别名:也限定在该别名范围内,查询更精确
+    params.alias_id = aliasId;
   }
 
   try {
@@ -992,18 +1007,13 @@ export async function apiMarkRead(ctx: Ctx): Promise<Response> {
   const { to, sender, subject } = ctx.body;
   if (!to) return fail('必须指定 to 查询邮箱');
   const available = await db.listAvailableAccounts(ctx.env, user.id);
-  const account = resolveAccountByTo({ ...user, mail_accounts: available } as SafeUser, to);
+  const { account, aliasId } = await resolveAccountByTo(ctx.env, { ...user, mail_accounts: available } as SafeUser, to);
   if (!account) return fail('未找到对应邮箱或无权使用');
 
   // v3 越权收口:与查询接口(apiFetchEmails)一致 —— 别人的邮箱(公开/订阅共享)
   // 只能操作「投递到自己名下别名」的邮件,不能拿主邮箱地址整箱标记。
-  let aliasId: string | null = null;
-  if (!(account as unknown as { is_own?: boolean }).is_own) {
-    const aliasRow = await ctx.env.DB.prepare(
-      "SELECT id FROM user_aliases WHERE user_id = ? AND lower(full) = ? AND status <> 'archived'"
-    ).bind(user.id, String(to).trim().toLowerCase()).first<{ id: string }>();
-    if (!aliasRow) return fail(`未找到 ${to} 对应的邮箱或无权使用`);
-    aliasId = aliasRow.id;
+  if (!(account as unknown as { is_own?: boolean }).is_own && !aliasId) {
+    return fail(`未找到 ${to} 对应的邮箱或无权使用`);
   }
 
   try {
