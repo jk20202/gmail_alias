@@ -142,9 +142,12 @@ select.form-control { cursor: pointer; }
 }
 .table th { font-weight: 600; color: var(--text-light); background: #fafbfd; position: relative; }
 .table tr:hover td { background: #fafbfd; }
-.table-wrap { overflow-x: auto; width: 100%; }
-/* 可拖拽列宽:fixed 布局 + colgroup 控制每列宽度,表头右侧放拖拽手柄 */
-.resizable-table { table-layout: fixed; min-width: 100%; }
+.table-wrap { overflow-x: auto; overflow-y: hidden; width: 100%; -webkit-overflow-scrolling: touch; }
+/* 可拖拽列宽:fixed 布局 + colgroup 绝对像素列宽。
+ * 表格宽度 = 各列宽度之和(由 JS 写入),超出 .table-wrap 时自然出现横向滚动条;
+ * 拖拽只改当前列,不会按比例缩放其它列。 */
+.resizable-table { table-layout: fixed; width: max-content; min-width: 0; }
+.resizable-table th, .resizable-table td { max-width: none; }
 .resizable-table th .col-resizer {
   position: absolute; right: -3px; top: 0; height: 100%; width: 8px;
   cursor: col-resize; user-select: none; z-index: 2;

@@ -174,8 +174,9 @@ function toast(msg, type = 'info', duration = 2600) {
 
 /* ===== 通用:可拖拽列宽表格 =====
  * 用法:渲染 <table class="table resizable-table"> 后调用 initResizableTable(tableEl)。
+ * 列宽是绝对像素,表格宽度 = 各列之和,超出容器时 .table-wrap 出现横向滚动条。
+ * 拖拽只改当前列,其它列保持不变;双击手柄只把当前列恢复默认宽度。
  * 列宽存 localStorage(键按 table 的 data-tid 或所在容器 id),下次进入保留用户调整。
- * 拖拽手柄放在每个 th 右缘;双击手柄恢复默认等宽。
  */
 function initResizableTable(table) {
   if (!table || table.dataset.resizableReady === '1') return;
@@ -185,65 +186,82 @@ function initResizableTable(table) {
   const n = ths.length;
   // 持久化键:优先 data-tid,否则用所在容器 id + 列数,避免不同表互相覆盖
   const box = table.closest('[id]');
-  const key = 'colw:' + (table.dataset.tid || (box ? box.id : '') || 'tbl') + ':' + n;
+  const key = 'colw:' + (table.dataset.tid || (box ? box.id : '') || 'tbl') + ':v2:' + n;
 
-  // 已有 colgroup 则复用,否则按 th 的 content 估算初始宽度(至少 80px)
+  // 默认列宽:取表头与前 5 行该列内容中较长的,避免内容一进来就全是省略号
+  const rows = Array.from(table.querySelectorAll('tbody tr')).slice(0, 5);
+  const defaults = ths.map((th, i) => {
+    const title = (th.textContent || '').replace('拖拽调整列宽 · 双击恢复此列默认宽度', '').trim();
+    let sample = title.length;
+    rows.forEach(tr => {
+      const cell = tr.children[i];
+      if (cell) sample = Math.max(sample, Math.min(60, (cell.textContent || '').trim().length));
+    });
+    const isActions = /操作|动作/.test(title) || !!th.querySelector('.actions');
+    return Math.max(isActions ? 300 : 110, Math.min(420, 64 + sample * 13));
+  });
+
   let colgroup = table.querySelector('colgroup');
   if (!colgroup) {
     colgroup = document.createElement('colgroup');
-    ths.forEach((th) => {
-      const col = document.createElement('col');
-      const txt = (th.textContent || '').trim();
-      col.style.width = Math.max(80, Math.min(240, 46 + txt.length * 14)) + 'px';
-      colgroup.appendChild(col);
-    });
+    ths.forEach(() => colgroup.appendChild(document.createElement('col')));
     table.insertBefore(colgroup, table.firstChild);
   }
   let cols = Array.from(colgroup.children);
-  // 恢复已保存的列宽
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) || 'null');
-    if (Array.isArray(saved) && saved.length === n) {
-      saved.forEach((w, i) => { if (cols[i] && Number(w) > 0) cols[i].style.width = Number(w) + 'px'; });
-    }
-  } catch { /* ignore */ }
+  if (cols.length !== n) return;
 
-  // 注入拖拽手柄(每个 th 一个)
+  // 恢复已保存的列宽(只接受合法的像素值),否则用默认值
+  let saved = null;
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || 'null');
+    if (Array.isArray(raw) && raw.length === n && raw.every(w => Number(w) >= 44 && Number(w) <= 4000)) saved = raw.map(Number);
+  } catch { /* ignore */ }
+  const widths = defaults.map((w, i) => saved ? saved[i] : w);
+
+  const apply = () => {
+    widths.forEach((w, i) => { cols[i].style.width = w + 'px'; });
+    // 固定像素总宽:拖拽时只有当前列变化,表格总宽随之增减,不会挤压其它列
+    table.style.width = widths.reduce((a, b) => a + b, 0) + 'px';
+  };
+  const persist = () => {
+    try { localStorage.setItem(key, JSON.stringify(widths.map(Math.round))); } catch { /* ignore */ }
+  };
+  apply();
+
+  // 注入拖拽手柄(每个 th 右缘)
   ths.forEach((th, i) => {
     if (th.querySelector('.col-resizer')) return;
     const h = document.createElement('span');
     h.className = 'col-resizer';
-    h.title = '拖拽调整列宽 · 双击重置';
+    h.title = '拖拽调整列宽 · 双击恢复此列默认宽度';
     th.appendChild(h);
     h.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
       e.preventDefault(); e.stopPropagation();
       const startX = e.clientX;
-      const startW = cols[i].getBoundingClientRect().width || parseFloat(cols[i].style.width) || 100;
+      const startW = widths[i];
       th.classList.add('col-resizing');
       document.body.classList.add('col-resize-active');
       const onMove = (ev) => {
-        const w = Math.max(44, startW + (ev.clientX - startX));
-        cols[i].style.width = w + 'px';
+        widths[i] = Math.max(44, Math.min(1200, startW + (ev.clientX - startX)));
+        cols[i].style.width = widths[i] + 'px';
+        table.style.width = widths.reduce((a, b) => a + b, 0) + 'px';
       };
       const onUp = () => {
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
         th.classList.remove('col-resizing');
         document.body.classList.remove('col-resize-active');
-        try {
-          localStorage.setItem(key, JSON.stringify(cols.map(c => Math.round(c.getBoundingClientRect().width))));
-        } catch { /* ignore */ }
+        persist();
       };
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
     });
     h.addEventListener('dblclick', (e) => {
       e.preventDefault(); e.stopPropagation();
-      cols.forEach((c, j) => {
-        const txt = (ths[j].textContent || '').replace('拖拽调整列宽 · 双击重置', '').trim();
-        c.style.width = Math.max(80, Math.min(240, 46 + txt.length * 14)) + 'px';
-      });
-      try { localStorage.removeItem(key); } catch { /* ignore */ }
+      widths[i] = defaults[i];
+      apply();
+      persist();
     });
   });
   table.dataset.resizableReady = '1';
