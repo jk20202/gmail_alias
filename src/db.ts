@@ -787,10 +787,14 @@ export async function addMailAccount(
 ): Promise<void> {
   const prefix = provider === 'gmail' ? 'g' : 'm';
   const id = prefix + randomHex(4);
+  // Gmail / Outlook 原生支持加号别名,OAuth 托管后默认开启,无需用户再去设置里打开
   await env.DB.prepare(
-    `INSERT INTO mail_accounts(id, user_id, provider, email, access_token, refresh_token, token_expires_at, is_public, alias_template)
-     VALUES(?,?,?,?,?,?,?,?,?)`
-  ).bind(id, userId, provider, email, accessToken, refreshToken, expiresAt, isPublic ? 1 : 0, aliasTemplate || null).run();
+    `INSERT INTO mail_accounts(id, user_id, provider, email, access_token, refresh_token, token_expires_at, is_public, supports_alias, alias_template)
+     VALUES(?,?,?,?,?,?,?,?,?,?)`
+  ).bind(
+    id, userId, provider, email, accessToken, refreshToken, expiresAt,
+    isPublic ? 1 : 0, 1, aliasTemplate || '{local}+{label}@{domain}',
+  ).run();
 }
 
 export async function updateMailAccountToken(

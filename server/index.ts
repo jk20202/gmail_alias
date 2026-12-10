@@ -20,6 +20,7 @@ import { startSmtp } from './smtp';
 import { setMxResolver, repairMissingCatchAll } from '../src/domains';
 import { setImapTester } from '../src/routes';
 import { testImapConnection, syncImapAccounts } from './imap';
+import { syncOAuthAccounts } from './oauth-sync';
 import { setVerifyImapTester, verifyHostingTargets } from '../src/verify';
 import { syncPendingOrders } from '../src/waffo';
 import { networkInterfaces } from 'node:os';
@@ -89,6 +90,11 @@ async function main(): Promise<void> {
       if (r.messages) console.log(`[imap] 同步 ${r.accounts} 个邮箱,新入库 ${r.messages} 封`);
       if (r.errors.length) console.warn('[imap] 同步异常:', r.errors.slice(0, 3).join(' | '));
     }).catch(e => console.error('[imap] sync error:', (e as Error).message));
+    // OAuth 托管邮箱(Gmail/Outlook):每分钟把平台新邮件按原始 MIME 入库
+    void syncOAuthAccounts(env).then(r => {
+      if (r.messages) console.log(`[oauth] 同步 ${r.accounts} 个邮箱,新入库 ${r.messages} 封`);
+      if (r.errors.length) console.warn('[oauth] 同步异常:', r.errors.slice(0, 3).join(' | '));
+    }).catch(e => console.error('[oauth] sync error:', (e as Error).message));
     // 托管目标健康检查:按管理员配置的间隔验证邮箱/域名,失效即停用并告警
     void verifyHostingTargets(env).then(r => {
       if (r.checked) console.log(`[verify] 检查 ${r.checked} 个托管目标,失效 ${r.failed} 个`);

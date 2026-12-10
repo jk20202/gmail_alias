@@ -215,7 +215,7 @@ function renderMyAccounts(list, box) {
   list.forEach(a => probeAuthStatus(a.id));
 }
 
-// 别名支持徽章:v2 由用户为每个邮箱单独开关(默认关闭)
+// 别名支持徽章:Gmail / Outlook 等默认开启;QQ/163 等不支持加号别名的邮箱可手动关闭
 function aliasSupportBadge(a) {
   return a.supports_alias
     ? '<span class="badge badge-success" title="已开启：可为该邮箱按别名规则生成别名地址">✓ 支持别名</span>'
@@ -322,11 +322,11 @@ function openForwardBindModal() {
     </div>
     <div class="form-group">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="bindSupportsAlias">
-        <span>支持别名<small class="form-hint" style="margin-left:6px">关闭时该邮箱只能直接选中收信，不能生成别名</small></span>
+        <input type="checkbox" id="bindSupportsAlias" checked>
+        <span>支持别名<small class="form-hint" style="margin-left:6px">Gmail / Outlook 默认开启；关闭后只能直接选中收信</small></span>
       </label>
     </div>
-    <div class="form-group" id="bindAliasTplWrap" style="display:none">
+    <div class="form-group" id="bindAliasTplWrap">
       ${aliasRuleFieldHTML('bindAliasTpl', '{local}+{label}@{domain}')}
     </div>
     <div class="form-group">

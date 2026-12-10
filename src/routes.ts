@@ -11,7 +11,7 @@ import { pollAndPush, sendTestEvent } from './webhook';
 import {
   getAppConfig, saveAppConfig, applyConfigPatch, peekAppConfig, planLimitsFor, aliasTtlMs,
   canSetAccessPolicy, getPlanState, CONFIG_FIELD_SPECS, ACCESS_POLICY_LABEL,
-  isAccessPolicy, DEFAULT_APP_CONFIG, publicAppConfig,
+  isAccessPolicy, DEFAULT_APP_CONFIG, publicAppConfig, isUnsupportedAliasDomain,
 } from './appconfig';
 import { authorizeMailAccount, canReadEmail, RESOURCE_UNAVAILABLE_MSG } from './authz';
 import { checkOutboundUrl } from './safeurl';
@@ -798,14 +798,18 @@ export async function accountBindImap(ctx: Ctx): Promise<Response> {
   let access: AccessPolicy;
   try { access = parseAccessInput(body) ?? peekAppConfig(ctx.env).resources.mailbox_default_access; }
   catch (e) { return fail((e as Error).message); }
-  // 是否支持别名: 默认 false —— 关闭时该邮箱只能被直接选中,不能生成别名;
-  // 开启后才允许按 alias_template 生成别名(如 Gmail 的 jk+ui@gmail.com 加号别名)。
-  const supportsAlias = body.supports_alias === true;
-  // 别名规则模板(可空): 如 "{local}+{label}@{domain}" / "{label}@{domain}"
-  const aliasTemplate = typeof body.alias_template === 'string' ? body.alias_template.trim() : '';
-  const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
-
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail('请填写有效的邮箱地址');
+  // Gmail / Outlook 等主流邮箱原生支持加号别名,托管后默认就开启(无需用户手动打开);
+  // 只有热配置里列入黑名单的域名(QQ/163 等)才默认关闭,用户仍可显式传 false 关掉。
+  const domain = email.split('@')[1] || '';
+  const supportsAlias = typeof body.supports_alias === 'boolean'
+    ? body.supports_alias
+    : !isUnsupportedAliasDomain(ctx.env, domain);
+  // 别名规则模板:默认加号寻址;显式传空串表示不使用模板
+  const aliasTemplate = typeof body.alias_template === 'string'
+    ? body.alias_template.trim()
+    : (supportsAlias ? '{local}+{label}@{domain}' : '');
+  const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
 
   // 是否走真正的 IMAP 直连(应用密码)。没有 imap_host/imap_pass 才是旧的转发方式。
   const imapHost = typeof body.imap_host === 'string' ? body.imap_host.trim() : '';
@@ -846,10 +850,10 @@ export async function accountBindImap(ctx: Ctx): Promise<Response> {
       aliasTemplate || null,
     );
     await ctx.env.DB.prepare('UPDATE mail_accounts SET access = ?, supports_alias = ? WHERE id = ?')
-      .bind(access, aliasTemplate ? 1 : 0, accId).run();
+      .bind(access, supportsAlias ? 1 : 0, accId).run();
     await db.addLog(ctx.env, user.id, user.username, email, 'bind_mailbox_imap',
       `以 IMAP 直连方式绑定 ${email}(${imapHost}:${imapPort}, 访问策略: ${ACCESS_POLICY_LABEL[access]})`);
-    return ok({ id: accId, provider: 'imap', email, access, supports_alias: !!aliasTemplate, imap_host: imapHost, imap_port: imapPort });
+    return ok({ id: accId, provider: 'imap', email, access, supports_alias: supportsAlias, imap_host: imapHost, imap_port: imapPort });
   }
 
   const { id, forward_address } = await db.addForwardAccount(ctx.env, user.id, email, {
